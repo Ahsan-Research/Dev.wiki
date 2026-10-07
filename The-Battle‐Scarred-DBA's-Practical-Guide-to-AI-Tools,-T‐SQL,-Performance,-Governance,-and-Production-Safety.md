@@ -8,6 +8,10 @@
 
 
 ## Opening: Let's Be Honest for a Second
+> **VISUAL 01 — Cover / Hero: AI-Augmented SQL Server DBA**
+> *Recommended asset:* Professional editorial illustration showing a SQL Server DBA, SSMS/T-SQL, AI reasoning, telemetry, governance, and production systems. Avoid generic robot imagery.
+> *Suggested filename:* `01-ai-augmented-sql-server-dba-hero.png`
+
 
 Grab your coffee, team. We are going to talk about something almost every senior database engineer has felt at 2:15 AM but rarely admits in front of management.
 
@@ -21,6 +25,10 @@ Our goal today is to master how a battle-scarred SQL Server professional navigat
 
 
 ## 1. The 2:15 AM Incident: A Production Reality Check
+> **VISUAL 02 — 2:15 AM Production Incident**
+> *Recommended asset:* Incident-response diagram showing application traffic → SQL Server → blocking chain → DBA investigation → AI-assisted diagnosis → validated remediation.
+> *Suggested filename:* `02-production-incident-ai-dba-workflow.png`
+
 
 Picture the scenario: It is 2:15 AM on a humid Tuesday. PagerDuty blares with the exact tone that triggers immediate adrenaline. 
 
@@ -57,6 +65,10 @@ At a healthcare organization, an automated reporting job running at 1:00 AM bega
 
 
 ## 2. Core Drivers: Why AI Tools Are Essential for Database Engineering
+> **VISUAL 03 — AI-Augmented DBA Operating Model**
+> *Recommended asset:* Operating model showing Human DBA at the center, surrounded by AI reasoning, coding assistance, telemetry analysis, documentation, governance, and deployment controls.
+> *Suggested filename:* `03-ai-augmented-dba-operating-model.png`
+
 
 Modern data estates have outgrown manual administrative capacity. A contemporary DBA oversees hybrid architectures spanning on-premises SQL Server 2016 through 2025, Azure SQL Database, Azure SQL Managed Instance, containerized Linux SQL engines, Entity Framework ORMs, CI/CD database deployment pipelines, infrastructure-as-code scripts, vector databases, and evolving compliance mandates.
 
@@ -106,6 +118,10 @@ Modern data estates have outgrown manual administrative capacity. A contemporary
 - Evaluation of actual physical IO bottlenecks without underlying hardware and wait statistic telemetry.
 
 ## 3. Tool Landscape: In-Depth Evaluation and Comparison
+> **VISUAL 04 — AI Tool Landscape for SQL Server**
+> *Recommended asset:* Landscape map grouping coding assistants, reasoning assistants, enterprise AI platforms, IDE agents, and cloud-native assistants around SQL Server development/DBA workflows.
+> *Suggested filename:* `04-sql-server-ai-tool-landscape.png`
+
 
 Selecting an AI tool for database engineering requires evaluating database context, SSMS/IDE integration, repository awareness, security, and enterprise governance.
 
@@ -160,6 +176,10 @@ Selecting an AI tool for database engineering requires evaluating database conte
 - **Amazon Q Developer:** Tailored for AWS-heavy database workloads and cloud database migrations ($19/user/mo). Effective for AWS infrastructure automation, but less suited for traditional on-prem SSMS/Windows SQL Server DBAs (Practical Rating: **7.0 / 10**).
 
 ## 4. Multi-Tool Evaluation Matrices
+> **VISUAL 05 — AI Tool Selection Decision Tree**
+> *Recommended asset:* Decision tree based on primary job, SQL/SSMS integration, repository context, enterprise governance, cloud platform, and budget.
+> *Suggested filename:* `05-ai-tool-selection-decision-tree.png`
+
 
 ### Feature Comparison Matrix
 
@@ -194,6 +214,10 @@ Rather than picking a single winner, a mature enterprise database team uses a ba
 3. **The Governed Enterprise Platform (Azure AI Foundry):** Provides internal, secure RAG capabilities grounded in company coding standards, database runbooks, and schema metadata.
 
 ## 5. Architectural Deep Dive: SQL Server 2025 Native AI Innovations
+> **VISUAL 06 — SQL Server 2025 Native AI Architecture**
+> *Recommended asset:* Architecture diagram connecting SQL Server 2025 engine, VECTOR data/functions, vector search/indexing, external AI models, embeddings/chunking, and application layer. Clearly distinguish GA from preview capabilities.
+> *Suggested filename:* `06-sql-server-2025-native-ai-architecture.png`
+
 
 SQL Server 2025 bridges the relational engine with vector architectures.
 
@@ -226,6 +250,10 @@ Plaintext
 ```
 
 ### 5.1 Native `VECTOR` Data Type and Vector Functions
+> **VISUAL 07 — Exact vs. Approximate Vector Search**
+> *Recommended asset:* Side-by-side conceptual diagram comparing exact vector similarity search with approximate nearest-neighbor/vector-index search, including accuracy/performance trade-offs.
+> *Suggested filename:* `07-exact-vs-approximate-vector-search.png`
+
 
 SQL Server 2025 introduces the native `VECTOR` data type, which stores fixed-dimension floating-point arrays directly inside relational tables:
 
@@ -267,6 +295,10 @@ WHERE r.EmbeddingVector IS NULL;
 ```
 
 ### 5.3 Engine Concurrency: Optimized Locking (TID & LAQ)
+> **VISUAL 08 — Traditional vs. Optimized Locking**
+> *Recommended asset:* Transaction timeline comparing traditional locking behavior with optimized locking using TID/LAQ concepts and reduced blocking.
+> *Suggested filename:* `08-traditional-vs-optimized-locking.png`
+
 
 SQL Server 2025 enhances high-concurrency throughput with optimized locking mechanisms:
 
@@ -278,6 +310,10 @@ SQL Server 2025 enhances high-concurrency throughput with optimized locking mech
 The relational database capacity limit for SQL Server 2025 Express has been increased to **50 GB**. This provides an expanded platform for local DBA testbeds, lab validations, and prototype vector exploration.
 
 ## 6. Setting Up the AI Workbench: IDE Architecture, Security, and Lab
+> **VISUAL 09 — AI Workbench / IDE-to-LLM Architecture**
+> *Recommended asset:* SSMS/IDE → workspace/context controls → AI assistant → model service → SQL Server/test database → telemetry/validation loop. Mark sensitive-data boundaries.
+> *Suggested filename:* `09-ai-workbench-ide-to-llm-architecture.png`
+
 
 ### 6.1 The IDE-to-LLM Architectural Pipeline
 
@@ -442,6 +478,10 @@ Plaintext
    ```
 
 ## 8. The 7-Step AI Verification Pipeline
+> **VISUAL 10 — AI SQL Verification Pipeline**
+> *Recommended asset:* Seven-stage flow: syntax/version → execution plan → SARGability → parameter sniffing → concurrency → security → empirical measurement.
+> *Suggested filename:* `10-ai-sql-verification-pipeline.png`
+
 
 Never deploy AI-generated SQL directly to production. Every query must pass through a structured verification pipeline:
 
@@ -508,6 +548,10 @@ Plaintext
 - Confirm compatibility with the database's target compatibility level (`160` for SQL 2022, `170` for SQL 2025).
 
 #### 2. Execution Plan Verification
+> **VISUAL 11 — Execution Plan Anatomy**
+> *Recommended asset:* Annotated SQL Server execution plan highlighting scans/seeks, joins, estimated vs. actual rows, key lookups, memory grants, and warning indicators.
+> *Suggested filename:* `11-execution-plan-anatomy.png`
+
 
 - Inspect the plan for unintended clustered index scans, key lookups, and sort operators.
 - Look for memory grant warnings, tempdb spills, and mismatched cardinality estimates.
@@ -534,6 +578,10 @@ WHERE OrderDate >= '20260101' AND OrderDate < '20270101';
 - Test edge cases (e.g., `CustomerID = 1` vs `CustomerID = 900000`) to confirm plan stability across data distributions.
 
 #### 5. Locking, Blocking, and Concurrency
+> **VISUAL 12 — Blocking Chain / Deadlock Investigation**
+> *Recommended asset:* Realistic blocking-chain diagram with session IDs, wait types, blocker/victim relationships, and AI-assisted investigation checkpoints.
+> *Suggested filename:* `12-blocking-deadlock-investigation.png`
+
 
 - Evaluate lock modes, transaction durations, and transaction isolation levels.
 - Keep modification transactions scoped tightly to avoid unnecessary lock escalation.
@@ -862,6 +910,10 @@ Recheck vendor pricing, regional taxes, included usage, model multipliers, and d
 
 
 # 16. Expanded DBA AI Use Cases
+> **VISUAL 13 — DBA AI Use-Case Map**
+> *Recommended asset:* Capability map covering performance, blocking/deadlocks, Query Store, indexes, HA/DR, backup/restore, security, capacity, automation, documentation, and incident response.
+> *Suggested filename:* `13-dba-ai-use-case-map.png`
+
 
 ## Performance Engineering
 
@@ -884,6 +936,10 @@ Recommended evidence:
 Ask AI for ranked hypotheses, evidence requirements, read-only diagnostics, remediation options, and rollback considerations.
 
 ## Query Store Regression
+> **VISUAL 14 — Query Store Regression Timeline**
+> *Recommended asset:* Timeline showing deployment/change event followed by query-duration/CPU regression, detection, AI-assisted analysis, rollback/fix, and post-fix verification.
+> *Suggested filename:* `14-query-store-regression-timeline.png`
+
 
 ```text
 Query Store
@@ -904,6 +960,10 @@ Measure again
 Do not force a plan merely because one sample appears faster.
 
 ## Index Engineering
+> **VISUAL 15 — Index Engineering Trade-Offs**
+> *Recommended asset:* Decision diagram balancing read performance, write overhead, storage, fragmentation, selectivity, included columns, and workload frequency.
+> *Suggested filename:* `15-index-engineering-tradeoffs.png`
+
 
 AI-generated indexes require review of existing indexes, overlap, write amplification, storage, workload frequency, included-column width, filtering, and maintenance cost.
 
@@ -917,6 +977,10 @@ AI can review permissions, dynamic SQL, injection risk, audit queries, and secur
 
 
 # 17. AI Risk Classification
+> **VISUAL 16 — AI DBA Risk Pyramid**
+> *Recommended asset:* Risk pyramid from low-risk explanation/documentation at the base to high-risk production execution/destructive operations at the top, with required approval controls.
+> *Suggested filename:* `16-ai-dba-risk-pyramid.png`
+
 
 | Action | Risk | AI May Draft? | Human Approval |
 |---|---:|---|---|
@@ -950,6 +1014,10 @@ AI may explain or draft a controlled procedure, but unrestricted production exec
 
 
 # 18. Seven Professional DBA Labs
+> **VISUAL 17 — Seven-Lab Training Architecture**
+> *Recommended asset:* Training topology showing workstation/SSMS, sandbox SQL Server, sample workload, AI assistant, telemetry, test data, and seven progressive lab checkpoints.
+> *Suggested filename:* `17-seven-dba-labs-training-architecture.png`
+
 
 ## Lab 1 — AI-Assisted T-SQL
 
@@ -960,6 +1028,10 @@ Generate a read-only database inventory.
 **Deliverable:** `DatabaseInventory.sql`
 
 ## Lab 2 — Execution Plan Investigation
+> **VISUAL 18 — Performance Investigation Workflow**
+> *Recommended asset:* Workflow from symptom → baseline → Query Store/plan → waits/IO/CPU → hypothesis → controlled change → before/after measurement.
+> *Suggested filename:* `18-performance-investigation-workflow.png`
+
 
 Capture actual plan, `STATISTICS IO`, and `STATISTICS TIME`; provide redacted evidence to AI; obtain ranked hypotheses; test them; document the measured improvement.
 
@@ -1021,6 +1093,10 @@ Optimized locking consists of TID locking and LAQ. SQL Server 2025 supports it b
 
 
 # 20. Enterprise AI Governance Framework
+> **VISUAL 19 — Seven AI Governance Control Gates**
+> *Recommended asset:* Seven gates covering data classification, approved tools, context minimization, human review, testing, deployment approval, and audit/monitoring.
+> *Suggested filename:* `19-seven-ai-governance-control-gates.png`
+
 
 ## 20.1 Seven Control Gates
 
@@ -1043,6 +1119,10 @@ PRODUCTION TELEMETRY + AUDIT
 A failed gate stops the workflow.
 
 ## 20.2 Data Classification
+> **VISUAL 20 — What Can and Cannot Be Sent to AI**
+> *Recommended asset:* Data-classification flow separating public/synthetic data, internal metadata, confidential schema/code, regulated data, secrets/credentials, and production extracts.
+> *Suggested filename:* `20-ai-data-classification-boundary.png`
+
 
 | Data | Default Handling |
 |---|---|
@@ -1072,6 +1152,10 @@ Before production approval, the reviewer must know:
 
 
 # 21. AI-Augmented DBA Operating Model
+> **VISUAL 21 — Production AI-Assisted Change Lifecycle**
+> *Recommended asset:* Incident/change lifecycle: detect → collect safe context → AI analysis → DBA review → lab/test → approval → deployment → telemetry → rollback readiness → knowledge capture.
+> *Suggested filename:* `21-production-ai-change-lifecycle.png`
+
 
 ## Incident Mode
 
@@ -1175,6 +1259,10 @@ OUTPUT:
 
 
 # 25. Implementation Roadmap
+> **VISUAL 22 — 30/60/90-Day AI DBA Roadmap**
+> *Recommended asset:* Four-phase roadmap: 0–30 foundations, 31–60 controlled adoption, 61–90 operationalization, 90+ enterprise scale/governance.
+> *Suggested filename:* `22-ai-dba-30-60-90-roadmap.png`
+
 
 ### 0–30 Days
 
@@ -1207,6 +1295,10 @@ OUTPUT:
 
 
 # 26. Management Decision Matrix
+> **VISUAL 23 — Management AI Investment Decision Matrix**
+> *Recommended asset:* 2×2 or weighted matrix comparing productivity, risk, governance maturity, cost, adoption effort, and measurable business value.
+> *Suggested filename:* `23-ai-investment-decision-matrix.png`
+
 
 | Question | If YES | If NO |
 |---|---|---|
@@ -1220,6 +1312,10 @@ OUTPUT:
 
 
 # 27. Final Professional Readiness Checklist
+> **VISUAL 24 — Professional AI-Augmented DBA Readiness Model**
+> *Recommended asset:* Final competency wheel covering SQL Server engineering, AI literacy, performance, security, governance, automation, incident response, and human judgment.
+> *Suggested filename:* `24-ai-augmented-dba-readiness-model.png`
+
 
 ## Technical
 
@@ -1263,6 +1359,68 @@ OUTPUT:
 - [ ] Vector lab
 - [ ] Governance lab
 
+
+# Appendix C: Visual Production and Placement Guide
+
+This guide is intentionally designed to support professional classroom delivery, PDF conversion, executive review, and future HTML publication. The visual assets below are **recommended technical diagrams/illustrations**, not decorative stock photography.
+
+## Visual Design Standards
+
+- Use a consistent professional technical-document style across all 24 visuals.
+- Prefer architecture diagrams, process flows, annotated SQL Server concepts, decision trees, and evidence-oriented dashboards.
+- Do not use generic AI robots, generic server racks, generic programmers, or unrelated cybersecurity stock imagery.
+- Use readable labels at normal document zoom; avoid diagrams that depend on tiny text.
+- Clearly distinguish **Generally Available**, **Preview**, and **environment-dependent** SQL Server 2025 capabilities.
+- Do not place production credentials, real customer data, secrets, or regulated data in screenshots.
+- For execution-plan, Query Store, blocking, and lab visuals, use synthetic or sanitized examples.
+- Keep visual filenames stable so the Markdown can later be converted into HTML/PDF without rewriting the document structure.
+
+## Visual Asset Index
+
+| # | Visual | Primary Section | Purpose | Suggested Filename |
+|---:|---|---|---|---|
+| 01 | AI-Augmented SQL Server DBA Hero | Opening | Establish the document theme | `01-ai-augmented-sql-server-dba-hero.png` |
+| 02 | 2:15 AM Production Incident | Incident Story | Make production risk tangible | `02-production-incident-ai-dba-workflow.png` |
+| 03 | AI-Augmented DBA Operating Model | Core Drivers | Show human + AI operating model | `03-ai-augmented-dba-operating-model.png` |
+| 04 | SQL Server AI Tool Landscape | Tool Landscape | Compare tool categories | `04-sql-server-ai-tool-landscape.png` |
+| 05 | AI Tool Selection Decision Tree | Evaluation | Support procurement/selection | `05-ai-tool-selection-decision-tree.png` |
+| 06 | SQL Server 2025 Native AI Architecture | Architecture | Explain native AI capabilities | `06-sql-server-2025-native-ai-architecture.png` |
+| 07 | Exact vs. Approximate Vector Search | Vector | Explain search trade-offs | `07-exact-vs-approximate-vector-search.png` |
+| 08 | Traditional vs. Optimized Locking | Engine | Explain TID/LAQ concepts | `08-traditional-vs-optimized-locking.png` |
+| 09 | AI Workbench / IDE-to-LLM Architecture | Workbench | Explain context/security boundaries | `09-ai-workbench-ide-to-llm-architecture.png` |
+| 10 | AI SQL Verification Pipeline | Verification | Reinforce the seven-step discipline | `10-ai-sql-verification-pipeline.png` |
+| 11 | Execution Plan Anatomy | Performance | Teach plan interpretation | `11-execution-plan-anatomy.png` |
+| 12 | Blocking / Deadlock Investigation | Concurrency | Teach incident diagnosis | `12-blocking-deadlock-investigation.png` |
+| 13 | DBA AI Use-Case Map | Use Cases | Show practical DBA coverage | `13-dba-ai-use-case-map.png` |
+| 14 | Query Store Regression Timeline | Query Store | Show regression workflow | `14-query-store-regression-timeline.png` |
+| 15 | Index Engineering Trade-Offs | Indexing | Show design trade-offs | `15-index-engineering-tradeoffs.png` |
+| 16 | AI DBA Risk Pyramid | Risk | Define autonomy boundaries | `16-ai-dba-risk-pyramid.png` |
+| 17 | Seven-Lab Training Architecture | Labs | Explain lab environment | `17-seven-dba-labs-training-architecture.png` |
+| 18 | Performance Investigation Workflow | Lab 2 | Teach measurable tuning | `18-performance-investigation-workflow.png` |
+| 19 | Seven AI Governance Control Gates | Governance | Operationalize governance | `19-seven-ai-governance-control-gates.png` |
+| 20 | AI Data Classification Boundary | Governance | Prevent unsafe data disclosure | `20-ai-data-classification-boundary.png` |
+| 21 | Production AI-Assisted Change Lifecycle | Operating Model | Connect AI to change control | `21-production-ai-change-lifecycle.png` |
+| 22 | 30/60/90-Day AI DBA Roadmap | Roadmap | Guide implementation | `22-ai-dba-30-60-90-roadmap.png` |
+| 23 | Management AI Investment Decision Matrix | Management | Support funding decisions | `23-ai-investment-decision-matrix.png` |
+| 24 | AI-Augmented DBA Readiness Model | Readiness | Close with competency model | `24-ai-augmented-dba-readiness-model.png` |
+
+## Recommended Production Order
+
+If the document is being produced in stages, create the following visuals first because they deliver the highest instructional value: **01, 03, 05, 06, 10, 11, 12, 14, 16, 19, 21, and 22**.
+
+The remaining visuals can then be added for deeper classroom instruction, executive presentation, and polished PDF/HTML publication.
+
+## Image Placement Convention
+
+The inline `VISUAL ##` callouts throughout this document are deliberate placeholders. When the final image files exist, replace each callout with standard Markdown such as:
+
+```markdown
+![AI SQL Verification Pipeline](images/10-ai-sql-verification-pipeline.png)
+
+*Figure 10. Seven-step AI SQL verification pipeline. AI proposes; the DBA validates before production use.*
+```
+
+Keep the explanatory figure caption immediately below each image. This makes the guide accessible in Markdown, HTML, PDF, and slide-based derivatives.
 
 # 28. Reference and Verification Notes
 
