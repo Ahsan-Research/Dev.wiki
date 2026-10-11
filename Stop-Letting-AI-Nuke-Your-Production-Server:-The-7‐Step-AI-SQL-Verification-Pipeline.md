@@ -1,6 +1,11 @@
 # Stop Letting AI Nuke Your Production Server: The 7-Step AI SQL Verification Pipeline  
 *(A Battle-Scarred DBA’s Survival Guide)*
 
+
+
+<img width="1279" height="720" alt="image" src="https://github.com/user-attachments/assets/a61d1482-61f2-4b6e-b69d-9a533666b6b5" />
+
+
 Listen up.  
 Grab a coffee. No — grab a *real* coffee. The kind that could strip paint. Pull up a chair. We need to have a serious talk about your shiny new favorite coworker: **AI**.
 
@@ -36,6 +41,10 @@ Treat this as your daily survival manual. Laminate it. Tattoo it. Whisper it to 
 ## Step 1: The Syntax & Version Check  
 *(aka “Did AI Forget Which Planet We’re On?”)*
 
+
+<img width="1488" height="830" alt="image" src="https://github.com/user-attachments/assets/695e8763-f37e-4905-be61-c734f7f8ba57" />
+
+
 AI consumes the entire internet. That means it suffers from a severe case of multiple-personality disorder when it comes to SQL dialects.
 
 If I had a dollar for every time Copilot confidently handed me a SQL Server query containing `LIMIT 10`, I could buy a small island and retire. AI *loves* PostgreSQL and MySQL. It frequently tries to force their syntax into Microsoft SQL Server like a toddler trying to jam a square peg into a round hole while smiling and saying “This is fine.”
@@ -62,6 +71,11 @@ Make the AI play by *your* rules. It will still try to cheat. Catch it early.
 ## Step 2: Execution Plan Review  
 *(The Lie Detector)*
 
+<img width="1488" height="830" alt="image" src="https://github.com/user-attachments/assets/175699e4-be98-4e4a-accf-dbb68b5358f0" />
+
+
+
+
 AI doesn’t look at execution plans. It looks at syntax and vibes. It has absolutely no idea that the elegant `JOIN` it just wrote is about to request 40 GB of memory grant and then spill to tempdb like a drunk uncle at a wedding.
 
 You take that shiny AI query, highlight it, and hit **Ctrl + M** (Include Actual Execution Plan). Then you stare at the truth.
@@ -82,6 +96,10 @@ Never trust a pretty plan. Force the actual one.
 
 ## Step 3: The SARGability Audit  
 *(Kiss Your Indexes Goodbye)*
+
+<img width="1488" height="830" alt="image" src="https://github.com/user-attachments/assets/6c811dfa-b869-4c3d-b763-d33cacfc385b" />
+
+
 
 “SARGable” means Search ARGument ABLE. In plain English: “Did you write this so SQL Server can actually use the damn index?”
 
@@ -113,6 +131,10 @@ I’ve seen AI wrap indexed columns in functions so enthusiastically that a quer
 ## Step 4: The Parameter Sniff Test  
 *(The Two-Faced Query)*
 
+
+<img width="1488" height="830" alt="image" src="https://github.com/user-attachments/assets/6e5aa9fd-3265-49fc-a1c8-5c2c6cfce9e4" />
+
+
 AI assumes data is perfectly distributed — like a beautiful, even, textbook histogram.  
 
 Veteran DBAs know real-world data looks like a Jackson Pollock painting that got into a fight with a random number generator.
@@ -132,6 +154,10 @@ I once spent an entire night chasing a query that was fast for 99% of customers 
 
 ## Step 5: Concurrency & Locks  
 *(The 2:00 PM Traffic Jam)*
+
+
+<img width="1488" height="830" alt="image" src="https://github.com/user-attachments/assets/9e559b2e-3d4f-4221-983a-8fbab9ff0344" />
+
 
 AI does not care about your blocking chains.  
 
@@ -156,6 +182,10 @@ I once watched an AI-generated overnight “cleanup” job take exclusive locks 
 ## Step 6: The Security Perimeter  
 *(Don’t Be “That” DBA)*
 
+
+<img width="1488" height="830" alt="image" src="https://github.com/user-attachments/assets/e1e2efe2-cf88-4f7c-94c7-ffd639b0c520" />
+
+
 Did Copilot just hardcode a password?  
 Did ChatGPT write dynamic SQL that is wide open to SQL injection?  
 
@@ -176,6 +206,10 @@ I once saw a developer paste an AI-generated migration script that contained a c
 
 ## Step 7: Empirical Measurement  
 *(The Ultimate Truth)*
+
+
+<img width="1488" height="830" alt="image" src="https://github.com/user-attachments/assets/3a4702bc-4a8a-4f1d-b137-4e1363215e20" />
+
 
 Never look at a query, nod thoughtfully, and deploy it because “the code looks optimized.”
 
