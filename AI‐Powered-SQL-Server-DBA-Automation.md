@@ -398,3 +398,39 @@ CREATE NONCLUSTERED INDEX IX_Orders_CustomerID_OrderDate
 ON dbo.Orders (CustomerID, OrderDate)
 INCLUDE (TotalAmount); -- Added TotalAmount as an included column per standard covering index guidelines.
 
+# Chapter 3: Accelerating Modern T-SQL Development
+
+> *"There is a specific kind of silence that falls over a database team when a 2,000-line stored procedure finishes running in 45 minutes instead of 4 hours. It’s not the silence of relief. It’s the silence of pure, unadulterated shock. Then, someone whispers, 'Did we just get hacked by our own code?' Welcome to the joy of legacy refactoring. But this time, we have a secret weapon."*
+
+Welcome to Part II. If Part I was about rewiring your brain and building your workbench, Part II is about rolling up your sleeves and getting your hands dirty in the code. 
+
+As a SQL Server Developer or a DBA who writes a lot of T-SQL, you know that writing a basic `SELECT` statement is easy. Writing a *good* `SELECT` statement is hard. Writing a highly optimized, set-based, natively JSON-formatted, dynamically generated query that handles edge cases and avoids parameter sniffing? That’s an art form. 
+
+For years, that art form required decades of muscle memory. You had to memorize the exact syntax for `LAG()`, `LEAD()`, and `ROW_NUMBER()`. You had to remember to use `QUOTENAME()` in your dynamic SQL so you wouldn't get Bobby Table'd. You had to mentally compile cursors into CTEs while staring at the ceiling at 2 AM.
+
+Not anymore. 
+
+In this chapter, we are going to look at how GitHub Copilot Enterprise accelerates modern T-SQL development. We aren't just going to use AI to write boilerplate. We are going to use it to master SQL Server 2025’s cutting-edge features, refactor our most horrific legacy code, and—most importantly—learn how to catch the AI when it writes code that compiles but is logically dead wrong.
+
+Let’s write some code.
+
+---
+
+## 3.1 Drafting Complex Queries: CTEs, Window Functions, and Dynamic SQL
+
+Let’s be honest. Even senior DBAs sometimes have to pause and think, *"Wait, is it `PARTITION BY` then `ORDER BY`, or the other way around?"* when writing Window Functions. And don't even get me started on Dynamic SQL. Building dynamic SQL safely (using `sp_executesql` with parameterization) is tedious, error-prone, and frankly, boring.
+
+This is where Copilot Inline and Chat shine the brightest. They excel at syntax-heavy, pattern-based tasks.
+
+### The "Gaps and Islands" Nightmare
+
+I was mentoring a mid-level developer named Marcus in Chicago. Marcus was tasked with writing a query to find "gaps and islands" in a sequence of employee attendance records. If you’ve never done this, it requires self-joins or complex `ROW_NUMBER()` math to group consecutive dates together. 
+
+Marcus was staring at his screen, drawing boxes on a whiteboard, looking like he was trying to defuse a bomb. 
+
+I walked over and said, *"Marcus, open Copilot Chat. Highlight your table schema. Now type this:"*
+
+```text
+I need to find "islands" of consecutive working days for each employee in the dbo.Attendance table. 
+Write a T-SQL query using Window Functions (ROW_NUMBER or LAG/LEAD) to group these consecutive dates. 
+Include the EmployeeID, StartDate, EndDate, and DaysInIsland.
