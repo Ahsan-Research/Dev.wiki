@@ -8,10 +8,11 @@ Risk, Reinvention, or Growth?
 **Presented by Ahsan Kabir**  
 Principal Consultant IT | Country Formation Inc.  
 2026
+<img width="1024" height="1536" alt="image" src="https://github.com/user-attachments/assets/e629a791-374d-48af-9e5e-28e3259df344" />
 
 ---
 
-## Opening – The Room Goes Quiet
+## 
 
 Let me start with a question that makes half the room shift uncomfortably in their seats.
 
@@ -111,6 +112,9 @@ In short: the people who become **AI-fluent system thinkers** are pulling away f
 
 ## 3. Three Career Paths Emerging Right Now
 
+<img width="1536" height="2752" alt="image" src="https://github.com/user-attachments/assets/a31b5441-2659-4055-9543-24820edd5e2a" />
+
+
 I am watching three distinct trajectories form in the market.
 
 ### Path 1: The Declining Path  
@@ -144,11 +148,15 @@ These people are combining deep SQL Server expertise with:
 
 This is where the highest leverage and compensation growth is currently appearing.
 
+
 ---
 
 ## 4. The Skill Stack That Will Matter in 2026–2029
 
 If I were mentoring a senior DBA or developer today, this is the stack I would push them to build:
+
+<img width="1536" height="2752" alt="image" src="https://github.com/user-attachments/assets/c28364da-ed87-4b75-a909-e30496401a78" />
+
 
 ### Layer 1 – Core SQL Server Mastery (Still Non-Negotiable)
 - Deep understanding of the query optimizer, statistics, and cardinality estimation  
