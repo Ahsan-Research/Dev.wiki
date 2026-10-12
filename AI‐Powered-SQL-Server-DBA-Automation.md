@@ -1,6 +1,4 @@
-# The AI-Augmented Database Professional (2025 Edition)
-
-## Mastering SQL Server 2025, Azure Arc, and GitHub Copilot Enterprise in the Modern Data Estate
+## Mastering GitHub Copilot Agent for Database Professionals 
 
 **Target Audience:** Senior SQL Server DBAs, Data Architects, and Enterprise Developers in US and EU Regulated Environments.  
 **Author:** Ahsan Kabir, Principal Consultant IT, Country Formation Inc.  
