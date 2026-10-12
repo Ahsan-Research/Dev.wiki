@@ -8,10 +8,141 @@
 
 ---
 
-### **Front Matter**
-* **Foreword** (Authored by a Microsoft Corporate Vice President or Data Platform MVP)
-* **Preface:** The 2025 Paradigm Shift: From Query Tuners to AI Orchestrators
-* **Introduction:** How to Use This Book in a Hybrid, AI-Driven Enterprise
+# The AI-Augmented Database Professional (2025 Edition)
+## Mastering SQL Server 2025, Azure Arc, and GitHub Copilot Enterprise in the Modern Data Estate
+
+**By Ahsan Kabir**  
+*Principal Consultant IT, Country Formation Inc.*
+
+---
+
+# Copyright & Disclaimer
+
+**The AI-Augmented Database Professional (2025 Edition)**  
+Copyright © 2026 by Ahsan Kabir. All rights reserved.
+
+No part of this publication may be reproduced, distributed, or transmitted in any form or by any means, including photocopying, recording, or other electronic or mechanical methods, without the prior written permission of the publisher, except in the case of brief quotations embodied in critical reviews and certain other noncommercial uses permitted by copyright law.
+
+### ⚠️ Critical Technical & AI Disclaimer
+This book discusses the integration of Artificial Intelligence (including GitHub Copilot, autonomous agents, and Large Language Models) into enterprise database administration and software development. 
+
+**AI models are probabilistic, not deterministic. They hallucinate.** They can generate syntactically valid but logically catastrophic code. They can suggest destructive commands, expose security vulnerabilities, and confidently provide incorrect performance tuning advice. 
+
+The techniques, scripts, and workflows described in this book are for educational and professional development purposes. **Always, without exception, test AI-generated code in a non-production environment before deploying it to production.** The author and publisher assume no responsibility for data loss, system downtime, security breaches, or career-ending mistakes resulting from the blind execution of AI-generated scripts. 
+
+You are the engineer. The AI is the tool. You own the blast radius.
+
+---
+
+# Dedication
+
+*To the database professionals holding the line at 3:00 AM.* 
+
+*To the ones who have stared at a deadlock graph until their eyes blurred, who have restored a corrupted database from a three-day-old backup, and who have quietly saved the company millions of dollars without anyone ever knowing their name.* 
+
+*The tools are changing, but the mission remains the same. Keep the data safe. Keep the coffee hot.*
+
+---
+
+# Foreword: The End of the "Query Monkey"
+
+I still remember the exact moment I realized my job had fundamentally changed. 
+
+It was a Tuesday afternoon. I was mentoring a brilliant junior DBA who was struggling to refactor a 3,000-line legacy stored procedure. It was a monster of `WHILE` loops, nested `CURSORS`, and implicit conversions. He had been staring at it for two days, slowly losing his will to live.
+
+I opened GitHub Copilot Workspace, fed it the legacy code, gave it a highly specific prompt enforcing our company’s set-based architecture rules, and hit enter. 
+
+In forty-five seconds, the AI didn't just rewrite the code. It mapped the dependencies, converted the cursors into Common Table Expressions (CTEs), added robust `TRY/CATCH` error handling, and generated a Pester test suite to prove mathematical parity with the old output. 
+
+My junior DBA stared at the screen, then looked at me, and asked, *"If it can do that in 45 seconds... what am I here for?"*
+
+I smiled and said, *"You're here to make sure it doesn't drop the production table. You're here to understand the business logic. You're here to be the Architect."*
+
+That interaction crystallized the premise of this book. We are no longer in the era of the "Query Monkey"—the database professional whose primary value is memorizing syntax and typing boilerplate code. We are in the era of the **AI Orchestrator**. 
+
+Ahsan Kabir has written the definitive guide for this transition. This isn't just a manual on how to use a chatbot. It is a comprehensive, battle-tested blueprint for surviving and thriving in an enterprise environment where Generative AI meets the brutal, unforgiving reality of SQL Server 2025, hybrid cloud architectures, and strict regulatory compliance.
+
+If you are ready to stop fighting the AI and start leveraging it, turn the page.
+
+**— [Guest Foreword Placeholder / Or Author's Note]**  
+*Data Platform MVP & Enterprise Cloud Architect*
+
+---
+
+# Preface: Why I Wrote This Book
+
+For the last fifteen years, I have worked as a Principal Consultant, walking into enterprise data centers and cloud environments to fix what’s broken. I’ve seen the triumphs and the tragedies of database administration. 
+
+But in 2023 and 2024, the conversations I was having with my clients changed. 
+
+Instead of asking me about TempDB contention or Always On Availability Group failover times, the CIOs and Lead DBAs were asking me panicked questions: 
+* *"My developers are pasting our proprietary schema into public AI chatbots. How do I stop this?"*
+* *"GitHub Copilot suggested an index that destroyed our write performance. How do we govern this?"*
+* *"Is AI going to replace my DBA team, or do I need to fire them and hire prompt engineers?"*
+
+There was a massive gap in the market. The internet was flooded with basic tutorials on "How to write a SELECT statement with Copilot." But there was almost nothing on **Enterprise Governance, Security Guardrails, Hybrid Cloud Integration, and Career Survival** for the seasoned database professional.
+
+I wrote this book to fill that gap. 
+
+This book is born from the trenches. Every story, every disaster, and every "Aha!" moment in these pages comes from real-world engagements with US and European enterprises navigating the 2025 AI shift. I wrote this to be the book I wish I had when the AI revolution first knocked on my server room door.
+
+---
+
+# Introduction: How to Use This Book
+
+Welcome to the new reality of database engineering. 
+
+Whether you are a seasoned DBA who has been managing on-premises SQL Server clusters for a decade, or a data developer transitioning to the cloud, this book is designed to be your compass. 
+
+### Who This Book is For
+* **The Veteran DBA:** You know SQL Server internals like the back of your hand, but you feel the ground shifting beneath you. This book will show you how to weaponize AI without losing your engineering soul.
+* **The SQL Server Developer:** You write great T-SQL, but you want to learn how to leverage Copilot Workspace and Native JSON to build modern, API-ready data layers.
+* **The Hybrid Cloud Architect:** You are managing a messy estate of on-premises SQL Servers and Azure cloud instances, and you need to use Azure Arc and AI to bring order to the chaos.
+* **The IT Leader / CISO:** You need to understand the risks, the guardrails, and the ROI of deploying GitHub Copilot Enterprise in a regulated (GDPR/SOC2/HIPAA) environment.
+
+### Prerequisites
+This is not a beginner’s book. I will not teach you what a `LEFT JOIN` is. I assume you have:
+* A solid foundation in SQL Server (T-SQL, indexing, basic execution plans).
+* A conceptual understanding of cloud computing (Azure, IaaS, PaaS).
+* Basic familiarity with PowerShell and source control (Git).
+
+### How to Read This Book
+The book is structured in five distinct parts, taking you from mindset to mastery:
+
+* **Part I: The 2025 AI & Data Architecture Reality.** We strip away the hype. You will learn how LLMs actually work, how to set up a secure Enterprise workbench, and the psychological shift required to become an AI Orchestrator.
+* **Part II: The AI-Augmented SQL Server 2025 Developer.** We dive into the code. You will learn to master Native JSON, refactor horrific legacy cursors using Copilot Workspace, and avoid the trap of "confident hallucinations."
+* **Part III: The AI-Augmented SQL Server 2025 DBA.** We move to operations. You will learn to triage performance bottlenecks, manage hybrid fleets with Azure Arc, and decode deadlocks using AI.
+* **Part IV: Enterprise Governance, Security, and AI Guardrails.** The most critical section. We cover GDPR, data residency, Entra ID, and how to build Hierarchical Multi-Agent Systems (HAMS) so the AI doesn't destroy your production environment.
+* **Part V: Career Evolution and the 2025 Roadmap.** We look at your future. I will give you a concrete 90-day roadmap to integrate these tools, prove your ROI to the C-suite, and future-proof your career.
+
+### The Golden Rule of This Book
+As you read, keep one phrase tattooed on your brain: **"AI Generates, Engine Telemetry Validates, Humans Govern."** 
+
+Never trust the AI blindly. Always verify with the SQL Server engine. Always apply human business context. 
+
+Grab your favorite mug. Open your IDE. Let’s get to work.
+
+---
+
+# Acknowledgments
+
+No book is written in a vacuum, and this one is no exception. 
+
+First, I want to thank the incredible SQL Server and Data Platform community. To the MVPs, the regional leads, and the countless bloggers who share their knowledge selflessly—you are the backbone of this industry. 
+
+To my clients and colleagues at Country Formation Inc., and the various enterprises across the US and Europe who allowed me into their war rooms. Thank you for trusting me with your data, your crises, and your coffee machines. The real-world disasters (and triumphs) in this book are a testament to your resilience.
+
+To the team at GitHub and Microsoft who are building the tools that are reshaping our profession. The pace of innovation is breathtaking, and you are giving us superpowers.
+
+Finally, to my family. Thank you for your endless patience during the late nights of writing, testing, and debugging. And to my readers: thank you for picking up this book. 
+
+Now, let’s go build something incredible.
+
+**— Ahsan Kabir**  
+*October 2026*
+
+---
+*(End of Front Matter. Proceed to Table of Contents.)*
 
 ---
 
