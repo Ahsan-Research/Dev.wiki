@@ -7,6 +7,7 @@
 **Publication Target:** Q2 2026  
 
 ---
+<img width="765" height="1024" alt="image" src="https://github.com/user-attachments/assets/0c487b29-e2cb-4b2c-9d75-9566fff81799" />
 
 
 ---
