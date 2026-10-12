@@ -434,3 +434,80 @@ I walked over and said, *"Marcus, open Copilot Chat. Highlight your table schema
 I need to find "islands" of consecutive working days for each employee in the dbo.Attendance table. 
 Write a T-SQL query using Window Functions (ROW_NUMBER or LAG/LEAD) to group these consecutive dates. 
 Include the EmployeeID, StartDate, EndDate, and DaysInIsland.
+
+# Chapter 4: AI-Assisted Query Optimization & Intelligent Query Processing (IQP)
+
+> *"There are two types of database professionals in this world. Those who have spent four hours staring at a 50,000-line Execution Plan XML until their retinas burned, and those who are lying. When SQL Server 2025 introduced Intelligent Query Processing v4, the engine got its own brain. But when GitHub Copilot looks at your slow query, it’s using a completely different brain. The magic happens when you know which brain to trust, and when to make them work together."*
+
+Welcome to Chapter 4. If Chapter 3 was about writing the code, Chapter 4 is about making it not bring the production server to its knees. 
+
+Query tuning is where the romantic illusion of AI usually shatters. Everyone loves the idea of an AI that can just "look at a slow query and make it fast." But database performance isn't a parlor trick. It is a brutal, unforgiving mathematical reality governed by I/O, memory, CPU, and lock contention. 
+
+In 2025, we have a fascinating dynamic in the database tier: **Generative AI** (GitHub Copilot) and **Engine AI** (SQL Server’s Intelligent Query Processing, or IQP). They both want to make your queries faster. But they do it in completely different ways, and if you don't understand how they interact, they will end up fighting each other—and your server will be the casualty.
+
+In this chapter, we are going to look at how to use Copilot to read execution plans, spot non-SARGable predicates, and tune queries. But more importantly, we are going to learn how to stop Copilot from suggesting 2016-era hacks for a 2025 engine, and how to use the engine's own telemetry to validate the AI's advice.
+
+Let’s open the engine room.
+
+---
+
+## 4.1 How AI Interacts with IQP v3/v4: PSP Optimization & CE Feedback
+
+Before we ask Copilot to tune a query, we need to understand the brain that is actually executing it. 
+
+SQL Server 2022 and 2025 introduced massive upgrades to **Intelligent Query Processing (IQP)**. The engine is no longer a dumb executor; it is self-correcting. It has features like **Parameter Sensitive Plan (PSP) optimization**, **Cardinality Estimation (CE) feedback**, and **Degree of Parallelism (DOP) feedback**. The engine literally watches itself run, realizes when it made a bad guess, and automatically fixes it for the next execution.
+
+Here is the problem: **Copilot’s training data doesn't always know you are running SQL Server 2025.**
+
+### The "OPTIMIZE FOR UNKNOWN" Trap
+
+Let me tell you about Lars, a Principal DBA in Stockholm. Lars was dealing with a classic parameter sniffing issue on a massive `Sales` table. A stored procedure was running great for small regions, but timing out for large regions like 'EMEA'. 
+
+Lars pasted the query into Copilot Chat and asked for a fix. 
+
+Copilot instantly replied: *"Ah, classic parameter sniffing. You should add `OPTION (OPTIMIZE FOR UNKNOWN)` or use local variables to mask the parameter values."*
+
+Lars sighed. He didn't apply the hint. Why? Because his SQL Server 2025 instance already had **PSP Optimization** enabled at the database level. The engine was *already* automatically generating and caching multiple execution plans based on the parameter values. 
+
+If Lars had applied Copilot’s suggestion, he would have forced the engine to use a generic, "one-size-fits-none" plan, effectively *disabling* the native, highly advanced IQP feature that was already solving the problem.
+
+### The Generative AI vs. Engine AI Clash
+
+Copilot is a language model. It doesn't dynamically check your server's `compatibility_level` or `database_scoped_configurations` unless you explicitly tell it to. It sees "parameter sniffing" in the prompt, and its neural weights immediately fire off the solutions it saw most frequently in its training data: `RECOMPILE`, `OPTIMIZE FOR`, or local variables.
+
+**The Rule for 2025:** Before you apply an AI-suggested query hint, check if the engine's native IQP features already handle it. 
+
+*   **Parameter Sniffing?** Check if PSP optimization is handling it before adding `RECOMPILE`.
+*   **Bad Cardinality Estimates?** Check if CE Feedback is automatically correcting the stats before you manually update statistics or add trace flags.
+*   **Parallelism issues?** Check if DOP Feedback is automatically adjusting the thread count before you hardcode `MAXDOP` hints.
+
+> **🧠 Field Note: Prompting for the Engine Version**
+> Always start your tuning prompts with context. *"I am running SQL Server 2025 with compatibility level 160. Database scoped configurations for IQP are enabled. Keep this in mind before suggesting legacy query hints."* Force the AI to acknowledge the modern engine capabilities.
+
+---
+
+## 4.2 Using AI to Read Execution Plans and Identify Non-SARGable Predicates
+
+Now, let’s talk about where Copilot absolutely shines: parsing the unreadable.
+
+There is nothing more soul-crushing than opening a 40,000-line Execution Plan XML file and trying to manually hunt for a `CONVERT_IMPLICIT` warning or a missing predicate. It’s like looking for a specific grain of sand on a beach.
+
+Copilot Chat, with its massive 128k token context window, can swallow that entire XML file and find the needle in seconds.
+
+### The "Secret Sauce" Predicate
+
+I was consulting for a healthcare provider in Boston. They had a critical patient-search query that was taking 12 seconds to run. The developers swore the indexes were perfect. The DBA team was stumped. The execution plan was massive.
+
+I sat down with the Lead DBA, Maria. I told her, *"Don't read the plan. Feed it to the AI."*
+
+We exported the actual execution plan as XML. We opened Copilot Chat in Azure Data Studio and used this exact prompt:
+
+```text
+I am pasting the Actual Execution Plan XML for a slow T-SQL query below. 
+Act as a SQL Server performance tuning expert. 
+1. Identify the top 3 most expensive operators.
+2. Look specifically for Non-SARGable predicates, implicit conversions, or functions applied to columns in the WHERE clause.
+3. Tell me exactly which column and which function is causing the issue.
+4. Provide the rewritten T-SQL to make it strictly SARGable.
+
+[PASTE 40,000 LINES OF XML HERE]
