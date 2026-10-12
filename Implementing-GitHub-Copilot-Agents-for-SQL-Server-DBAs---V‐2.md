@@ -6,6 +6,7 @@
 **Format:** Live instructor talk → demo → you try it → we inspect the mess together
 
 ---
+<img width="1024" height="572" alt="image" src="https://github.com/user-attachments/assets/c739a367-4d7f-47c2-b6f0-9bd50b5e678c" />
 
 ## Welcome – Why We’re Even Talking About AI at 2 a.m.
 
