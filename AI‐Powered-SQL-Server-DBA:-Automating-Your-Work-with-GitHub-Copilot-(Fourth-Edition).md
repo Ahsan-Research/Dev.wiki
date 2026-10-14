@@ -1,19 +1,44 @@
-# AI‐Powered SQL Server DBA: Automating Your Work with GitHub Copilot (First Edition)
+# AI‐Powered SQL Server DBA: Automating Your Work with GitHub Copilot (Fourth Edition)
 
 **Author:** Ahsan Kabir  
-**(First Edition – 2026)**
+**(Fourth Edition – 2026)**
 
 ---
 
 ## Copyright Page
 
-Copyright © 2026 by Ahsan Kabir. All rights reserved.
+**AI‐Powered SQL Server DBA: Automating Your Work with GitHub Copilot**  
+**Fourth Edition – 2026**
+
+Copyright © 2026 by Ahsan Kabir / Country Formation Inc. All rights reserved.
 
 No part of this publication may be reproduced, distributed, or transmitted in any form or by any means, including photocopying, recording, or other electronic or mechanical methods, without the prior written permission of the publisher, except in the case of brief quotations embodied in critical reviews and certain other noncommercial uses permitted by copyright law.
 
 For permission requests, contact the author via the official GitHub repository or professional channels.
 
-© 2026 Ahsan Kabir, Country Formation Inc. All rights reserved. This training material is intended for professional development purposes. Always test AI-generated code in non-production environments before deployment.
+© 2026 Ahsan Kabir, Country Formation Inc. All rights reserved.  
+This training material is intended for professional development purposes.  
+**Always test AI-generated code in non-production environments before deployment.**
+
+---
+
+## About This Edition
+
+**Fourth Edition – October 2026**
+
+This edition is written for senior SQL Server DBAs, platform engineers, and data architects working in regulated US and European enterprises. It reflects:
+
+- SQL Server 2025 (Compatibility Level 170), Vector Search, and In-Database AI capabilities
+- Latest GitHub Copilot Agent Mode, workspace agents, and enterprise policy controls
+- Updated safety practices for GDPR, HIPAA, SOX, and SOC 2 environments
+- A complete 30-day hands-on training path with human-in-the-loop verification
+
+**What Changed in the Fourth Edition**
+- Strengthened career and strategic framing for AI-era DBAs
+- Added the full 7-Step AI SQL Verification Pipeline as a core survival manual
+- Expanded coverage of autonomic agents, Medallion architecture, and multi-agent workflows
+- Cleaner structure, professional TOC, and expanded Appendix (Glossary, Prompt Cheat Sheet, Keyword Index)
+- Explicit Sandbox-vs-Production policy and SQL Server 2025 Vector examples
 
 ---
 
@@ -96,6 +121,44 @@ For permission requests, contact the author via the official GitHub repository o
 - [B. GitHub Copilot Prompt Cheat Sheet for DBAs](#b-github-copilot-prompt-cheat-sheet-for-dbas)
 - [C. References and Further Reading](#c-references-and-further-reading)
 - [D. About the Author – Ahsan Kabir](#d-about-the-author--ahsan-kabir)
+
+---
+
+---
+
+> ### The Golden Rule of This Book
+>
+> **AI generates.**  
+> **The SQL Server engine validates.**  
+> **The human DBA governs.**
+>
+> Never trust a suggestion blindly.  
+> Always verify the target server and database.  
+> Always read the SQL before it runs.  
+> Always keep production behind real change control.
+
+---
+
+## Who This Book Is For & What You Will Learn
+
+**Primary Audience**
+- Experienced SQL Server DBAs (on-premises, hybrid, and Azure SQL)
+- Database developers and data engineers moving deeper into operations
+- Platform owners and team leads introducing AI tools responsibly
+- IT / Security leaders evaluating GitHub Copilot Business or Enterprise
+
+**What You Will Learn**
+- How to use GitHub Copilot Agent Mode safely under real change control
+- A complete 7-Step Verification Pipeline that prevents AI from nuking production
+- A practical 30-day skill migration path from Traditional Operator to AI Orchestrator
+- Schema-aware prompting, RAG, multi-agent workflows, and least-privilege AI authentication
+- How to keep humans in the approval loop while dramatically increasing output
+
+**Prerequisites**
+- Solid T-SQL, indexing, and execution-plan knowledge
+- Familiarity with SQL Server security and high availability concepts
+- Access to a sandbox SQL Server 2019+ (2022/2025 preferred) instance
+- GitHub Copilot Business or Enterprise license (strongly recommended)
 
 ---
 ## Chapter 1: SQL Server Careers in the Age of AI — Risk, Reinvention, or Growth?
@@ -250,25 +313,25 @@ The professionals who stack all four layers are becoming extremely difficult to 
 
 ### 5. A Practical 30-Day Study Plan
 
-Talk is cheap. Here’s a concrete starting point that aligns with the 30-day hands-on roadmap in this book.
+Talk is cheap. Here’s a concrete starting point that maps directly onto the 30-day hands-on roadmap in this book.
 
-**Days 1–10: Observe, Instrument & Foundation**
+**Days 1–10 → PHASE 1: Foundations & Prompt Engineering**
+- Track generation vs. judgment work
+- Force every AI draft through the 7-Step Verification Pipeline
+- Complete Days 1–7 (Workbench, System Prompts, Schema RAG, Indexing, Unit Testing, Prompt Bank)
+- Document three wins and three near-misses
 
-- Track how much of your current work is pure generation vs. judgment and validation
-- Start using AI daily for first drafts — but force yourself through a full verification pipeline every time
-- Document three cases where AI was helpful and three where it would have caused problems if left unchecked
+**Days 11–20 → PHASE 2 + early PHASE 3: Performance & Automation**
+- Build your personal high-quality prompt library
+- Practice execution-plan analysis with Copilot as sparring partner
+- Work through Days 8–18 (SARGability, Cursors → Sets, Plans, Deadlocks, TempDB, Parameter Sniffing, DMVs, Index Maintenance, dbatools, DR checks)
+- Create a team-ready AI code checklist
 
-**Days 11–20: Build New Muscles (Performance & Automation)**
-
-- Create a personal library of high-quality SQL Server prompts
-- Practice explaining execution plans to an AI and then correcting its misunderstandings
-- Design a simple internal checklist or template your team can use for AI-generated code
-
-**Days 21–30: Expand Your Surface Area & Capstone**
-
-- Volunteer to own one AI-related improvement in your team (prompt library, verification checklist, internal RAG experiment, etc.)
-- Write a short internal note or present a 20-minute session on “How we’re using AI safely in our SQL Server work”
-- Identify one area where you can move from pure execution into design or platform thinking
+**Days 21–30 → PHASE 3 + PHASE 4: Enterprise Guardrails & Capstone**
+- Complete Days 19–30 (Security Audits, Partitioning, AG Health, Agent Jobs, Multi-Agent HAMS, Least-Privilege AI, CI/CD Guardrails, Migration Pipeline, Self-Healing, FinOps, Backlog Zero, Capstone)
+- Own one internal AI improvement (prompt library, verification checklist, or RAG experiment)
+- Present a short internal session: “How we use AI safely with SQL Server”
+- Move one area of your work from pure execution into design / platform thinking
 
 Small, consistent moves compound faster than dramatic overnight transformations.
 
@@ -658,6 +721,69 @@ ils | Single-handed ticket execution | Orchestrating Writer/Auditor Multi-Agent 
 
 ---
 
+
+## How to Use This 30-Day Training Path
+
+This book is designed as a complete instructor-led or self-paced training handbook for US and European enterprise DBAs.
+
+**Recommended Order**
+1. Read **Part I** (Chapters 1–2 + the 7-Step Verification Pipeline) first. This gives you the mindset and the non-negotiable safety rules.
+2. Follow the **30-Day Roadmap** (PHASE 1 → PHASE 4) sequentially. Each day has Theory, Copilot Focus, and a hands-on LAB.
+3. Use **PHASE 5** as standalone production-grade labs for workshops or internal training.
+4. Keep the **Appendix** (Glossary, Prompt Cheat Sheet, Keyword Index) open while you work.
+
+**Time Estimates**
+- Part I (strategic + verification pipeline): 4–6 hours
+- Each Day module: 3–4 hours (Theory 60–90 min + Lab 90–120 min)
+- Full 30-day path: roughly 90–120 hours of focused work
+- Capstone (Day 30): 4–6 hours
+
+**Sandbox Requirements (Non-Negotiable)**
+- A dedicated non-production SQL Server instance (Developer Edition, Azure SQL, or restored copy)
+- Never connect Copilot Agent Mode to a production server on day one
+- Always keep a human approval gate before any schema or data-changing statement
+
+**Sandbox vs Production Policy**
+> **Sandbox** = Experiment freely, break things, measure impact.  
+> **Production** = Only after the full 7-Step Verification Pipeline + change ticket + peer review.
+
+Treat every AI-generated script as untrusted until you have proven it against real data volumes, real concurrency, and real business rules.
+
+---
+
+## SQL Server 2025 Vector Search & In-Database AI – Concrete Examples
+
+SQL Server 2025 introduces native vector support and deeper in-database AI capabilities. These features let you keep semantic search and AI workloads close to the data.
+
+**Example 1 – Creating a vector column and index**
+
+```sql
+-- Target: SQL Server 2025, Compatibility Level 170
+ALTER TABLE dbo.SupportTickets
+ADD Embedding VECTOR(1536);   -- dimension matches your embedding model
+
+CREATE VECTOR INDEX IX_SupportTickets_Embedding
+ON dbo.SupportTickets (Embedding)
+WITH (METRIC = 'cosine', TYPE = 'DiskANN');
+```
+
+**Example 2 – Semantic similarity search prompt for Copilot**
+
+```
+@workspace Using the SupportTickets table that has a VECTOR(1536) column named Embedding,
+write a T-SQL query that finds the 5 most similar open tickets to a given ticket ID
+using VECTOR_DISTANCE with cosine metric. Include TicketID, Title, and Distance.
+Target: SQL Server 2025 only. Do not invent functions.
+```
+
+**Example 3 – Safety rule for Vector + AI agents**
+- Never let an agent automatically create or drop vector indexes on production tables without a change ticket.
+- Always test VECTOR_DISTANCE queries against realistic data volumes.
+- Keep embedding generation outside the critical transaction path.
+
+Treat these examples the same way you treat any other AI-generated code: run them through the 7-Step Verification Pipeline.
+
+---
 ## Day-by-Day Hands-On Roadmap & LAB Guide
 
 ### PHASE 1: Foundations, Workspace Setup, & Prompt Engineering (Days 1–7)
@@ -8071,30 +8197,51 @@ Writer + Auditor agent pipelines for bulk modernization and safe deployment mani
 - **SARGable**: Search Argument Able – predicates that allow the optimizer to use index seeks.
 - **System Prompt / Rules File**: Pre-conditioning the AI with enterprise coding standards before generation.
 - **Token**: Approximate unit of text processed by LLMs (roughly ¾ of an English word).
+- **VECTOR / Vector Search**: SQL Server 2025 native support for storing and searching embeddings.
 - **.copilotignore**: File that excludes paths from Copilot context and telemetry (analogous to `.gitignore`).
 
-### B. GitHub Copilot Prompt Cheat Sheet for DBAs
+### B. GitHub Copilot Prompt Cheat Sheet for DBAs (Expanded)
 
-- **Schema-aware query**: `Referencing #file:schema_context.sql, write a high-performance query joining Orders and Customers...`
-- **SARGable rewrite**: `Rewrite this query to be SARGable so SQL Server can perform an Index Seek on OrderDate.`
-- **Cursor to set-based**: `Convert this nested cursor into a single set-based UPDATE statement using a CTE and window functions.`
-- **Execution plan analysis**: `Analyze this execution plan XML. Identify the top 3 bottlenecks and suggest exact T-SQL CREATE INDEX statements.`
-- **Deadlock diagnosis**: `Identify the victim process, winning process, locked resources, and provide the T-SQL indexing script to prevent this deadlock.`
-- **Index maintenance**: `Write a dynamic T-SQL script using sys.dm_db_index_physical_stats that loops through user tables, checks fragmentation...`
-- **dbatools script**: `Write a PowerShell script using dbatools to query a list of SQL Servers from a CMS, check for databases without a full backup in the last 24 hours, and output to a styled HTML report.`
-- **Security audit**: `Write a T-SQL script to audit all users with sysadmin, db_owner, or CONTROL SERVER rights across all databases, excluding system accounts.`
-- **AG health**: `Write a T-SQL script that checks non-synchronized AG databases and generates the dynamic ALTER DATABASE... SET HADR RESUME commands.`
-- **Multi-agent**: Define Writer Agent and Auditor Agent personas; pass code through Writer then Auditor.
+**Schema & Query Generation**
+- `Referencing #file:schema_context.sql, write a high-performance query joining Orders and Customers that calculates total spend per customer in 2026.`
+- `Rewrite this query to be SARGable so SQL Server can perform an Index Seek on OrderDate.`
+
+**Performance & Plans**
+- `Analyze this execution plan XML. Identify the top 3 bottlenecks and suggest exact T-SQL CREATE INDEX statements.`
+- `Identify the victim process, winning process, locked resources, and provide the T-SQL indexing script to prevent this deadlock.`
+
+**Administration & Automation**
+- `Write a dynamic T-SQL script using sys.dm_db_index_physical_stats that loops through user tables, checks fragmentation, and rebuilds only indexes with > 30% fragmentation and > 1000 pages.`
+- `Write a PowerShell script using dbatools to query a list of SQL Servers from a CMS, check for databases without a full backup in the last 24 hours, and output a styled HTML report.`
+
+**Security & Compliance**
+- `Write a T-SQL script to audit all users with sysadmin, db_owner, or CONTROL SERVER rights across all databases, excluding system accounts. Generate a remediation script that creates least-privilege custom roles.`
+- `Write a T-SQL script that checks non-synchronized AG databases and generates the dynamic ALTER DATABASE ... SET HADR RESUME commands.`
+
+**Multi-Agent & Migration**
+- `Act as Writer Agent: modernize this legacy procedure to set-based T-SQL with TRY/CATCH. Then act as Auditor Agent: reject anything that violates our standards (no cursors, explicit schema, no dynamic SQL without sp_executesql).`
+- `@workspace Analyze all SQL scripts in /legacy. Map foreign-key dependencies, convert TEXT/NTEXT to VARCHAR(MAX)/NVARCHAR(MAX), add TRY/CATCH, and output a phased deployment manifest.`
+
+**Vector / SQL Server 2025**
+- `Using the table that contains a VECTOR(1536) column, write a cosine similarity search that returns the top 5 most similar rows. Target SQL Server 2025 only.`
 
 ### C. References and Further Reading
 
-- Official GitHub Copilot documentation and enterprise governance guides.
-- Microsoft Learn: SQL Server Dynamic Management Views, Always On Availability Groups, Query Store.
-- dbatools community module documentation.
-- SQL Server execution plan analysis resources and SARGability guidance from the SQL Server community (MVPs, blogs).
-- Enterprise compliance considerations for AI tools under GDPR, HIPAA, SOX, and SOC 2.
+- Official GitHub Copilot documentation and enterprise governance guides  
+  https://docs.github.com/en/copilot
+- Microsoft Learn: SQL Server Dynamic Management Views, Always On Availability Groups, Query Store  
+  https://learn.microsoft.com/en-us/sql/
+- SQL Server 2025 Vector Search and AI features (Microsoft documentation)
+- dbatools community module documentation  
+  https://docs.dbatools.io/
+- SQL Server execution plan analysis and SARGability guidance from the SQL Server community (MVPs, blogs)
+- Enterprise compliance considerations for AI tools under GDPR, HIPAA, SOX, and SOC 2
 
-### D. About the Author – Ahsan Kabir
+### D. Keyword Index (Selected)
+
+Agent Mode, Ask Mode, Always On Availability Groups, .copilotignore, Compatibility Level 170, Context Window, Deadlock, dbatools, Execution Plan, GDPR, Hallucination, HAMS, HIPAA, Index Maintenance, Least Privilege, MCP, Multi-Agent, Parameter Sniffing, Query Store, RAG, SARGable, Schema Context, SOX, SQL Server 2025, SSMS 22, TempDB, Vector Search, Verification Pipeline
+
+### E. About the Author – Ahsan Kabir
 
 Ahsan Kabir is a Principal Consultant IT at Country Formation Inc. and a Senior SQL Server DBA with deep expertise in Microsoft AI integrations, GitHub Copilot, and modern database tooling. He has worked hands-on across United States and European enterprises, mentoring teams through the transition from traditional DBA practices to AI-augmented data platform architecture. This book captures the practical, safety-first training framework he uses with clients facing real change control, regulatory pressure, and 2 a.m. accountability.
 
@@ -8102,6 +8249,6 @@ Ahsan Kabir is a Principal Consultant IT at Country Formation Inc. and a Senior 
 
 *End of Book*
 
-**AI‐Powered SQL Server DBA: Automating Your Work with GitHub Copilot (First Edition)**  
+**AI‐Powered SQL Server DBA: Automating Your Work with GitHub Copilot (Fourth Edition)**  
 © 2026 Ahsan Kabir, Country Formation Inc.  
 Always test AI-generated code in non-production environments before deployment.
