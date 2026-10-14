@@ -137,6 +137,17 @@ This edition is written for senior SQL Server DBAs, platform engineers, and data
 > Always read the SQL before it runs.  
 > Always keep production behind real change control.
 
+
+
+> **GitHub Copilot Business / Enterprise Features (2026)**  
+> Prefer **Copilot Business or Enterprise** over individual plans for any regulated environment.  
+> Key capabilities relevant to this book:  
+> - Workspace agents and multi-file edit confidence  
+> - Enterprise policy controls and content exclusion  
+> - `.copilotignore` and organization-level data protection  
+> - Auditability and admin governance  
+> Individual plans may retain code for model training — avoid them for production schema or sensitive environments.
+
 ---
 
 ## Who This Book Is For & What You Will Learn
@@ -749,6 +760,20 @@ This book is designed as a complete instructor-led or self-paced training handbo
 
 Treat every AI-generated script as untrusted until you have proven it against real data volumes, real concurrency, and real business rules.
 
+
+**Standard Day Module Template (used throughout the detailed labs)**  
+Every major hands-on day follows this consistent structure for clarity and safety:
+
+| Block | Purpose |
+|-------|---------|
+| **Learning Objectives** | What you will be able to do by the end of the session |
+| **Prerequisites** | Tools, permissions, and prior knowledge required |
+| **Estimated Time** | Typical duration for theory + lab |
+| **Safety Checkpoint** | Non-negotiable rules before running any AI-generated code |
+
+Treat the Safety Checkpoint as a hard stop. Do not skip it.
+
+
 ---
 
 ## SQL Server 2025 Vector Search & In-Database AI – Concrete Examples
@@ -792,7 +817,7 @@ Treat these examples the same way you treat any other AI-generated code: run the
 * **Theory:** Understand how GitHub Copilot, Copilot Chat, and LLMs interact with IDEs (Azure Data Studio, VS Code, and SSMS extensions). Understand token limits and context windows.
 * **Copilot Focus:** Setting up workspace extensions, inline completions, and workspace context variables (`#file`, `@workspace`).
 * **LAB 1:**
-  1. Install GitHub Copilot in Azure Data Studio or VS Code.
+  1. Install GitHub Copilot in SSMS 22 / Azure Data Studio (latest) or VS Code.
   2. Create a `.copilotignore` file to ensure sensitive configuration files and connection strings with explicit passwords are excluded from AI telemetry.
   3. Verify inline completion in a `.sql` buffer by typing a prompt comment:
      ```sql
@@ -1052,7 +1077,7 @@ Treat these examples the same way you treat any other AI-generated code: run the
 When publishing each article in this series, follow this 6-part editorial structure to maximize reader engagement and trust:
 
 1. **The Hook (The 2 AM Incident):** Begin with a relatable operational scenario (e.g., a Sev-1 outage, a failed audit, or a blocked deployment).
-2. **Prerequisites Matrix:** List required software versions (e.g., *SSMS 20+, Azure Data Studio, GitHub Copilot Business License, AdventureWorks2022 DB*).
+2. **Prerequisites Matrix:** List required software versions (e.g., *SSMS 22 / Azure Data Studio (latest), Azure Data Studio, GitHub Copilot Business License, AdventureWorks2025 (or a restored sandbox copy)*).
 3. **The "Old Way" vs. "The Copilot Way":** Contrast traditional manual execution times with AI-augmented workflows.
 4. **Step-by-Step Lab Execution:** Provide full prompts, expected AI outputs, and code blocks.
 5. **The "Gotchas" & Safety Edge Cases:** Detail where AI models fail (e.g., suggesting excessive index included columns or incorrect isolation levels). *This builds credibility with senior engineering teams.*
@@ -1095,7 +1120,7 @@ Transitioning from a traditional SQL Server DBA to an AI-Augmented Data Architec
 By the end of this module, you will be able to:
 
 1. Articulate how Large Language Models (LLMs) interact with database IDEs through GitHub Copilot and Copilot Chat.
-2. Configure a secure, enterprise-ready AI workbench in Azure Data Studio or VS Code.
+2. Configure a secure, enterprise-ready AI workbench in SSMS 22 / Azure Data Studio (latest) or VS Code.
 3. Implement telemetry guardrails (`.copilotignore`) to protect sensitive connection strings and credentials—critical for GDPR (EU) and SOC2/HIPAA/SOX (US) compliance.
 4. Leverage inline completions and workspace context variables (`#file`, `@workspace`) to generate contextually accurate T-SQL.
 5. Validate your setup by generating a production-grade T-SQL query using only a natural language comment prompt.
@@ -1370,7 +1395,7 @@ This is your security perimeter. Create this file at the root of your workspace 
 | Copilot shows no suggestions in `.sql` files | Language mode not set to SQL | Click the language indicator in the bottom status bar and select **SQL** |
 | "GitHub Copilot could not connect" | Corporate proxy blocking outbound HTTPS | Work with IT to whitelist `api.github.com` and `*.githubusercontent.com`. |
 | Suggestions are generic, not schema-aware | No context provided | Use `#file` and `@workspace` to provide schema context. |
-| Copilot suggests deprecated syntax | LLM trained on older patterns | Add a comment at the top: `-- Target: SQL Server 2022. Use modern data types only.` |
+| Copilot suggests deprecated syntax | LLM trained on older patterns | Add a comment at the top: `-- Target: SQL Server 2025 (Compatibility Level 170). Use modern data types only.` |
 | `.copilotignore` not being respected | File in wrong location/syntax error | Ensure it is at the workspace root and formatting matches standard `.gitignore` rules. |
 
 ---
@@ -1448,7 +1473,7 @@ In an enterprise environment, this generic code introduces technical debt, viola
 
 Instead of typing: *"Create a script for processing orders."*
 
-You use System Prompting: *"You are an Enterprise SQL Server 2022 DBA. Adhere strictly to the guidelines in `#file:DBA_Rules.md`. Now, create a script for processing orders."*
+You use System Prompting: *"You are an Enterprise SQL Server 2025 DBA. Adhere strictly to the guidelines in `#file:DBA_Rules.md`. Now, create a script for processing orders."*
 
 ### 1.3 The Anatomy of an Enterprise Rule
 
@@ -1838,7 +1863,7 @@ When you execute a stored procedure, you get a deterministic result. When you as
 
 To control this, we must manage the context window. If your Agile requirements document is 15 pages long, the LLM will hit token truncation and forget the constraints you specified on page 1. You must chunk your data modeling. 
 
-> 🎙 **Instructor Field Note:** Last year, I watched a junior developer use an LLM to design an inventory system. He blindly executed the generated DDL. The AI had decided to store the entire hierarchical product catalog as a massive `NVARCHAR(MAX)` JSON string in a single column because the prompt said "products have variable attributes." It was a query performance bloodbath. We spent three days shredding that JSON back into a proper relational model. **Never let the AI dictate your normalization strategy.**
+> **Field Note:** Last year, I watched a junior developer use an LLM to design an inventory system. He blindly executed the generated DDL. The AI had decided to store the entire hierarchical product catalog as a massive `NVARCHAR(MAX)` JSON string in a single column because the prompt said "products have variable attributes." It was a query performance bloodbath. We spent three days shredding that JSON back into a proper relational model. **Never let the AI dictate your normalization strategy.**
 
 ---
 
@@ -2030,7 +2055,7 @@ Here is the architectural flow for AI-assisted index design:
 ### Equality vs. Inequality 
 The AI will often just list columns alphabetically or in the order they appear in the `WHERE` clause. As DBAs, we know the golden rule of compound indexes: **Equality predicates first, Inequality (range) predicates second.** We must explicitly enforce this rule in our system prompts.
 
-> 🎙 **Instructor Field Note:** I once audited a database where an AI assistant had suggested an index on `(CreatedDate, StatusID)` for a query looking for `StatusID = 1 AND CreatedDate > '2026-01-01'`. The developer deployed it. Because the range column (`CreatedDate`) was leading, the engine couldn't seek to the exact `StatusID` efficiently. We swapped the column order to `(StatusID, CreatedDate)` and query execution dropped from 4 seconds to 12 milliseconds. **Always double-check the AI's key column order.**
+> **Field Note:** I once audited a database where an AI assistant had suggested an index on `(CreatedDate, StatusID)` for a query looking for `StatusID = 1 AND CreatedDate > '2026-01-01'`. The developer deployed it. Because the range column (`CreatedDate`) was leading, the engine couldn't seek to the exact `StatusID` efficiently. We swapped the column order to `(StatusID, CreatedDate)` and query execution dropped from 4 seconds to 12 milliseconds. **Always double-check the AI's key column order.**
 
 ---
 
@@ -2243,7 +2268,7 @@ Today, we fix this. AI is exceptionally good at generating synthetic data and wr
                             └─────────────────────────────┘
 ```
 
-> 🎙 **Instructor Field Note:** A few years ago, an e-commerce client deployed a new discount calculation procedure right before Black Friday. It was only tested with standard cart values ($50, $100). A user discovered that if they applied a specific coupon combination, their cart total went to -$5.00, and the system *credited their credit card*. A simple boundary test for negative integers would have saved the company a quarter of a million dollars. Today, we force the AI to write that exact test.
+> **Field Note:** A few years ago, an e-commerce client deployed a new discount calculation procedure right before Black Friday. It was only tested with standard cart values ($50, $100). A user discovered that if they applied a specific coupon combination, their cart total went to -$5.00, and the system *credited their credit card*. A simple boundary test for negative integers would have saved the company a quarter of a million dollars. Today, we force the AI to write that exact test.
 
 ---
 
@@ -2444,7 +2469,7 @@ The goal of AI is to save you time. However, if Copilot generates 500 lines of c
 ```
 The AI knows that `sys.dm_os_...` is a pattern for OS-level DMVs. It knows you asked about memory. So, it invents a view that *sounds* perfect but does not exist in SQL Server. Your job is to catch these instantly.
 
-> 🎙 **Instructor Field Note:** *Raise your hand if Copilot lied to you this week.* Don't be shy, my hand is up too. A few months ago, I asked Copilot to generate a script to clear the procedure cache for a *single* database. It confidently gave me `DBCC FREEPROCCACHE`. Luckily, I caught it before hitting F5 in production, because that command clears the cache for the *entire instance*, which would have caused a massive CPU spike. Trust, but aggressively verify.
+> **Field Note:** *Raise your hand if Copilot lied to you this week.* Don't be shy, my hand is up too. A few months ago, I asked Copilot to generate a script to clear the procedure cache for a *single* database. It confidently gave me `DBCC FREEPROCCACHE`. Luckily, I caught it before hitting F5 in production, because that command clears the cache for the *entire instance*, which would have caused a massive CPU spike. Trust, but aggressively verify.
 
 ---
 
@@ -2627,7 +2652,7 @@ In SQL Server, if you wrap an indexed column in a function, the optimizer goes b
 └─────────────────────────────────────────────────────────────┘
 ```
 
-> 🎙 **Instructor Field Note:** Years ago, an ORM update pushed a query to a massive 2-billion-row financial ledger table. The query had a `WHERE ISNULL(IsCleared, 0) = 0` predicate. `IsCleared` was perfectly indexed, but the `ISNULL` function wrapped the column, destroying SARGability. The query went from running in 4 milliseconds to 45 minutes, taking the storage array to 100% latency. The fix took 10 seconds to write (`WHERE IsCleared = 0 OR IsCleared IS NULL`), but it took a Sev 1 outage to find it. Today, we use AI to preemptively rewrite these.
+> **Field Note:** Years ago, an ORM update pushed a query to a massive 2-billion-row financial ledger table. The query had a `WHERE ISNULL(IsCleared, 0) = 0` predicate. `IsCleared` was perfectly indexed, but the `ISNULL` function wrapped the column, destroying SARGability. The query went from running in 4 milliseconds to 45 minutes, taking the storage array to 100% latency. The fix took 10 seconds to write (`WHERE IsCleared = 0 OR IsCleared IS NULL`), but it took a Sev 1 outage to find it. Today, we use AI to preemptively rewrite these.
 
 ---
 
@@ -2838,7 +2863,7 @@ We want **Declarative Set-Based** code. We want to tell SQL Server *what* we wan
 └─────────────────────────────────────────────────────────────┘
 ```
 
-> 🎙 **Instructor Field Note:** I once parachuted into a critical healthcare system where the nightly billing routine was taking 14 hours. The business was threatening to buy millions of dollars in flash storage to fix it. We opened the code and found a nested cursor calling a scalar function inside a WHILE loop. It was executing over 40 million context switches per night. We spent one hour refactoring it into a single CTE with a Window Function. Execution time dropped from 14 hours to 42 seconds. No new hardware required. Let's learn how to do that using Copilot.
+> **Field Note:** I once parachuted into a critical healthcare system where the nightly billing routine was taking 14 hours. The business was threatening to buy millions of dollars in flash storage to fix it. We opened the code and found a nested cursor calling a scalar function inside a WHILE loop. It was executing over 40 million context switches per night. We spent one hour refactoring it into a single CTE with a Window Function. Execution time dropped from 14 hours to 42 seconds. No new hardware required. Let's learn how to do that using Copilot.
 
 ## 🎯 Section 2: Copilot Focus – Refactoring Prompts
 
@@ -3101,7 +3126,7 @@ LLMs are phenomenal at reading XML. However, a massive execution plan can easily
 
 ```
 
-> 🎙 **Instructor Field Note:** I once watched a mid-level DBA paste a 15MB execution plan XML into a web-based LLM. The browser crashed instantly. When he finally got a smaller chunk to load, he asked the AI "Why is this slow?" The AI gave a generic answer about indexing. We then grabbed just the `<Warnings>` node which contained `<SpillToTempDb>`. We fed *only that node* to Copilot and asked, "Why did this spill?" Copilot instantly pointed out that outdated statistics caused a massive memory grant underestimation. **Precision prompting requires precision context.**
+> **Field Note:** I once watched a mid-level DBA paste a 15MB execution plan XML into a web-based LLM. The browser crashed instantly. When he finally got a smaller chunk to load, he asked the AI "Why is this slow?" The AI gave a generic answer about indexing. We then grabbed just the `<Warnings>` node which contained `<SpillToTempDb>`. We fed *only that node* to Copilot and asked, "Why did this spill?" Copilot instantly pointed out that outdated statistics caused a massive memory grant underestimation. **Precision prompting requires precision context.**
 
 ## 🎯 Section 2: Copilot Focus – Diagnostic Prompting
 
@@ -3213,7 +3238,7 @@ Parsing XML with AI requires a careful touch to avoid context limits.
 | Issue / Error Message | Root Cause | Field-Tested Fix | 
  | ----- | ----- | ----- | 
 | **AI Context Window Exceeded** | You pasted the entire 10MB `.sqlplan` file into Chat. | Only extract the specific `<RelOp>` node or `<Warnings>` node that corresponds to the expensive operation. | 
-| **AI suggests "Bitmap Join"** | Hallucination. AI mixes up Oracle execution plan terminology with SQL Server. | Reply to Copilot: *"SQL Server does not use Bitmap Joins in this context. Re-evaluate based on SQL Server 2022 optimizer rules."* | 
+| **AI suggests "Bitmap Join"** | Hallucination. AI mixes up Oracle execution plan terminology with SQL Server. | Reply to Copilot: *"SQL Server does not use Bitmap Joins in this context. Re-evaluate based on SQL Server 2025 optimizer rules."* | 
 | **PII Data Leakage** | You pasted the `<ParameterList>` node containing real user emails or SSNs. | ALWAYS scrub the `<ColumnReference>` and `<ParameterList>` nodes of literal string values before passing to an LLM. | 
 | **XML is malformed in Chat** | You missed the closing `</RelOp>` tag when copying. | Ensure the XML tree is well-formed before pasting, or the AI will struggle to parse the nested operators. | 
 
@@ -3300,7 +3325,7 @@ SQL Server detects this cycle, calculates which transaction is cheaper to roll b
 
 Historically, DBAs parsed Trace Flag 1222 output or tried to read the graphical deadlock graph in SSMS, tracing the red "X" to see what happened. But the XML contains the exact locking modes (e.g., U, X, S, IX) and the exact T-SQL batches. 
 
-> 🎙 **Instructor Field Note:** I once consulted for a logistics company where developers tried to "fix" deadlocks by plastering `WITH (NOLOCK)` on every single query in the application. Sure, the deadlocks stopped, but their inventory reports started showing ghost shipments that had been rolled back. We removed the `NOLOCK` hints, pulled the Deadlock XMLs, and fed them to an LLM. It turned out they just needed a single non-clustered covering index to prevent an escalating Page Lock from turning into a Table Lock. Never compromise data integrity to fix a deadlock!
+> **Field Note:** I once consulted for a logistics company where developers tried to "fix" deadlocks by plastering `WITH (NOLOCK)` on every single query in the application. Sure, the deadlocks stopped, but their inventory reports started showing ghost shipments that had been rolled back. We removed the `NOLOCK` hints, pulled the Deadlock XMLs, and fed them to an LLM. It turned out they just needed a single non-clustered covering index to prevent an escalating Page Lock from turning into a Table Lock. Never compromise data integrity to fix a deadlock!
 
 ## 🎯 Section 2: Copilot Focus – Deadlock XML Translation
 
@@ -3512,7 +3537,7 @@ If you have 500 concurrent connections all creating and dropping `#temp` tables 
 └─────────────────────────────────────────────────────────────┘
 ```
 
-> 🎙 **Instructor Field Note:** I once got a Sev-1 call at 3 AM. The entire production database was unresponsive. CPU was at 2%, disk IO was low, but no queries were completing. We checked `sys.dm_os_waiting_tasks` and saw 800 sessions waiting on `PAGELATCH_EX` on resource `2:1:3` (the SGAM page). A developer had deployed an ORM update that fired a massive query with a wildly inaccurate `ORDER BY`, causing gigabytes of data to "spill" to TempDB. The allocation bottleneck froze the instance. We killed the SPID and the server instantly recovered. Today, we use AI to identify and fix these before they cause an outage.
+> **Field Note:** I once got a Sev-1 call at 3 AM. The entire production database was unresponsive. CPU was at 2%, disk IO was low, but no queries were completing. We checked `sys.dm_os_waiting_tasks` and saw 800 sessions waiting on `PAGELATCH_EX` on resource `2:1:3` (the SGAM page). A developer had deployed an ORM update that fired a massive query with a wildly inaccurate `ORDER BY`, causing gigabytes of data to "spill" to TempDB. The allocation bottleneck froze the instance. We killed the SPID and the server instantly recovered. Today, we use AI to identify and fix these before they cause an outage.
 
 ## 🎯 Section 2: Copilot Focus – Deciphering DMVs
 
@@ -3695,7 +3720,7 @@ If the first execution is for a customer with 2 records, it caches an Index Seek
 └─────────────────────────────────────────────────────────────┘
 ```
 
-> 🎙 **Instructor Field Note:** I once dealt with a logistics database where a route calculation procedure usually took 20 milliseconds. One morning, it started taking 45 seconds, bringing the warehouse to a standstill. Why? Maintenance ran overnight and cleared the plan cache. The very first person to use the system in the morning ran a bizarre, edge-case query that pulled data for an entire continent. SQL Server cached that massive "Scan Everything" plan, and every normal user after them suffered. Query Store is our time machine to catch these divergences.
+> **Field Note:** I once dealt with a logistics database where a route calculation procedure usually took 20 milliseconds. One morning, it started taking 45 seconds, bringing the warehouse to a standstill. Why? Maintenance ran overnight and cleared the plan cache. The very first person to use the system in the morning ran a bizarre, edge-case query that pulled data for an entire continent. SQL Server cached that massive "Scan Everything" plan, and every normal user after them suffered. Query Store is our time machine to catch these divergences.
 
 ---
 
@@ -3909,7 +3934,7 @@ However, we must understand the *grain* of the data to catch the AI when it make
 └─────────────────────────────────────────────────────────────┘
 ```
 
-> 🎙 **Instructor Field Note:** Years ago, a junior DBA was investigating high CPU on our primary trading database. He wrote a quick DMV query, saw a session with massive wait times, and killed it. The problem? He didn't filter out system sessions. He killed the Log Writer thread. The entire database engine immediately shut down to protect data integrity. We were down for 45 minutes during peak trading. **Rule #1 of DMVs: Always filter `session_id > 50`!** Let's make sure our AI knows this rule.
+> **Field Note:** Years ago, a junior DBA was investigating high CPU on our primary trading database. He wrote a quick DMV query, saw a session with massive wait times, and killed it. The problem? He didn't filter out system sessions. He killed the Log Writer thread. The entire database engine immediately shut down to protect data integrity. We were down for 45 minutes during peak trading. **Rule #1 of DMVs: Always filter `session_id > 50`!** Let's make sure our AI knows this rule.
 
 ## 🎯 Section 2: Copilot Focus – Natural Language to T-SQL Diagnostics
 
@@ -4086,7 +4111,7 @@ This is where Large Language Models act as your personal Technical Writer.
 └─────────────────────────────────────────────────────────────┘
 ```
 
-> 🎙 **Instructor Field Note:** I once spent three days rewriting a horrific, nested cursor used in a billing system. I dropped the execution time from 6 hours to 4 minutes. I quietly deployed it. A week later, the CTO asked why we were paying me if the cloud bill was going down on its own. From that day on, I never deployed a fix without an executive summary showing the "Before" and "After" CPU and IO costs. Today, we will use AI to write those summaries in 30 seconds.
+> **Field Note:** I once spent three days rewriting a horrific, nested cursor used in a billing system. I dropped the execution time from 6 hours to 4 minutes. I quietly deployed it. A week later, the CTO asked why we were paying me if the cloud bill was going down on its own. From that day on, I never deployed a fix without an executive summary showing the "Before" and "After" CPU and IO costs. Today, we will use AI to write those summaries in 30 seconds.
 
 ---
 
@@ -4268,7 +4293,7 @@ If you are managing 50 SQL Servers, you cannot log into each one to check backup
 └─────────────────────────────────────────────────────────────┘
 ```
 
-> 🎙 **Instructor Field Note:** I once walked into a shop with 140 SQL Servers. The DBAs spent the first two hours of *every single day* manually clicking through SSMS to verify backups. I sat down, used an AI assistant to draft a `dbatools` script looping through their CMS, and exported a color-coded HTML report. We scheduled it to run at 7:00 AM. I gave that team 10 hours of their week back. Automation is how you elevate from a technician to an architect.
+> **Field Note:** I once walked into a shop with 140 SQL Servers. The DBAs spent the first two hours of *every single day* manually clicking through SSMS to verify backups. I sat down, used an AI assistant to draft a `dbatools` script looping through their CMS, and exported a color-coded HTML report. We scheduled it to run at 7:00 AM. I gave that team 10 hours of their week back. Automation is how you elevate from a technician to an architect.
 
 ## 🎯 Section 2: Copilot Focus – Writing Code That Writes Code
 
@@ -4441,7 +4466,7 @@ Here is our new architectural flow for fleet management:
 ### The LLM Context Problem with PowerShell
 Copilot knows PowerShell *very* well. But historically, Microsoft pushed the terrible `SQLPS` module (which heavily used `Invoke-Sqlcmd`). If you aren't explicit in your prompts, the LLM will hallucinate ancient, clunky ways of managing SQL Server. You **must** command it to use `dbatools`.
 
-> 🎙 **Instructor Field Note:** A few years ago, an admin used an LLM to write a script to "restart SQL services on all non-production servers." The AI generated a beautiful `Get-Service | Restart-Service` loop. The admin didn't realize the AI had misconfigured the AD filter, and it pulled *all* servers, including the primary AG replica for the billing system. The script lacked a `-WhatIf` switch. The outage lasted 45 minutes. **Never run an AI-generated loop against a server array without `-WhatIf` and visual confirmation.**
+> **Field Note:** A few years ago, an admin used an LLM to write a script to "restart SQL services on all non-production servers." The AI generated a beautiful `Get-Service | Restart-Service` loop. The admin didn't realize the AI had misconfigured the AD filter, and it pulled *all* servers, including the primary AG replica for the billing system. The script lacked a `-WhatIf` switch. The outage lasted 45 minutes. **Never run an AI-generated loop against a server array without `-WhatIf` and visual confirmation.**
 
 ---
 
@@ -4635,7 +4660,7 @@ If your nightly backup job reports "Success," but the underlying `.bak` file was
 └─────────────────────────────────────────────────────────────┘
 ```
 
-> 🎙 **Instructor Field Note:** Early in my career, I was managing a massive billing database. The third-party backup tool reported 100% success for six months. One morning, the SAN crashed. We went to restore, and SQL Server threw a fatal error: `The media family on device is incorrectly formed`. The backup agent had been truncating the file header for six months, and nobody noticed because nobody tested the restores. I nearly lost my job. Automate your `VERIFYONLY` checks, or your backups are just imaginary safety nets.
+> **Field Note:** Early in my career, I was managing a massive billing database. The third-party backup tool reported 100% success for six months. One morning, the SAN crashed. We went to restore, and SQL Server threw a fatal error: `The media family on device is incorrectly formed`. The backup agent had been truncating the file header for six months, and nobody noticed because nobody tested the restores. I nearly lost my job. Automate your `VERIFYONLY` checks, or your backups are just imaginary safety nets.
 
 ---
 
@@ -4833,7 +4858,7 @@ Look at the workflow on the screen behind me. We are going to use AI to build a 
 └─────────────────────────────────────────────────────────────┘
 ```
 
-> 🎙 **Instructor Field Note:** I once took over an environment where the previous DBA granted `sysadmin` to a third-party reporting tool because it "needed to read system views." A week later, that tool was compromised via a zero-day vulnerability. The attackers used the reporting tool's SQL login to run `xp_cmdshell`, drop ransomware on the underlying OS, and encrypt the backups. If that account had simply been granted `VIEW SERVER STATE` instead of `sysadmin`, the attack would have stopped at the database layer.
+> **Field Note:** I once took over an environment where the previous DBA granted `sysadmin` to a third-party reporting tool because it "needed to read system views." A week later, that tool was compromised via a zero-day vulnerability. The attackers used the reporting tool's SQL login to run `xp_cmdshell`, drop ransomware on the underlying OS, and encrypt the backups. If that account had simply been granted `VIEW SERVER STATE` instead of `sysadmin`, the attack would have stopped at the database layer.
 
 ## 🎯 Section 2: Copilot Focus – Security Script Generation
 
@@ -5014,7 +5039,7 @@ To maintain this over time, we use a **Sliding Window**.
 └─────────────────────────────────────────────────────────────┘
 ```
 
-> 🎙 **Instructor Field Note:** I once inherited a 4-Terabyte payment processing table. The nightly cleanup job ran a `DELETE` statement that took 7 hours and routinely caused transaction log full errors, taking down the application. We implemented partitioning. The exact same data cleanup—using a `SWITCH` to an archive table followed by a `TRUNCATE`—took exactly 14 milliseconds. The challenge? The syntax for `SPLIT`, `SWITCH`, and `MERGE` is notoriously tedious to write dynamically. Today, we make the AI write it for us.
+> **Field Note:** I once inherited a 4-Terabyte payment processing table. The nightly cleanup job ran a `DELETE` statement that took 7 hours and routinely caused transaction log full errors, taking down the application. We implemented partitioning. The exact same data cleanup—using a `SWITCH` to an archive table followed by a `TRUNCATE`—took exactly 14 milliseconds. The challenge? The syntax for `SPLIT`, `SWITCH`, and `MERGE` is notoriously tedious to write dynamically. Today, we make the AI write it for us.
 
 ## 🎯 Section 2: Copilot Focus – Scaffolding Partition Logic
 
@@ -5247,7 +5272,7 @@ To monitor this health, we look at the internal engine DMVs—specifically `sys.
 1. **Log Send Queue Size (`log_send_queue_size`):** Measured in Kilobytes. Represents how much log data has accumulated on the primary waiting to be sent to the secondary. If this climbs over $500\text{ MB}$, your network link is saturated or the secondary is unresponsive.
 2. **Redo Queue Size (`redo_queue_size`):** Measured in Kilobytes. Represents log data received by the secondary that hasn't yet been hardened/replayed into the database files. If this climbs, your secondary node's hardware (disk/CPU) is choking.
 
-> 🎙 **Instructor Field Note:** I once received an emergency alert at 1:00 AM because an asynchronous disaster recovery replica in Frankfurt fell 400 GB behind the primary in Dublin. Why? Someone ran a massive index rebuild on the primary during business hours. The network couldn't push the log fast enough. Because it was async, the primary didn't care—until the local drive on the primary ran out of space because it couldn't truncate the transaction log (since the AG log send queue was holding the VLF pins open)! Monitoring the log send queue is the only way to catch this before storage exhaustion strikes.
+> **Field Note:** I once received an emergency alert at 1:00 AM because an asynchronous disaster recovery replica in Frankfurt fell 400 GB behind the primary in Dublin. Why? Someone ran a massive index rebuild on the primary during business hours. The network couldn't push the log fast enough. Because it was async, the primary didn't care—until the local drive on the primary ran out of space because it couldn't truncate the transaction log (since the AG log send queue was holding the VLF pins open)! Monitoring the log send queue is the only way to catch this before storage exhaustion strikes.
 
 ---
 
@@ -5421,7 +5446,7 @@ While most DBAs right-click in SSMS and use the Job Wizard to create jobs, enter
 * `msdb.dbo.sp_add_jobschedule`: Defines when the job runs (daily, weekly, recurrence).
 * `msdb.dbo.sp_add_jobserver`: Binds the job to the local target server instance.
 
-> 🎙 **Instructor Field Note:** Years ago, a brilliant junior DBA spent three days tuning our index maintenance script. He deployed it via the SSMS GUI on our primary production server. Two weeks later, during a major migration, we had to spin up a secondary DR cluster. Guess what was missing? The index maintenance job. Because it wasn't scripted in code, it was left behind. Always codify your infrastructure. If it isn't in code, it doesn't exist.
+> **Field Note:** Years ago, a brilliant junior DBA spent three days tuning our index maintenance script. He deployed it via the SSMS GUI on our primary production server. Two weeks later, during a major migration, we had to spin up a secondary DR cluster. Guess what was missing? The index maintenance job. Because it wasn't scripted in code, it was left behind. Always codify your infrastructure. If it isn't in code, it doesn't exist.
 
 ## 🎯 Section 2: Copilot Focus – Generating Idempotent Deployment Scripts
 
@@ -5627,7 +5652,7 @@ HAMS solves this by applying the engineering principle of **Separation of Concer
 
 * **The Auditor Agent:** Tuned with adversarial instructions. It reads the Writer's code with extreme skepticism, hunting specifically for cursors, missing transaction blocks, non-SARGable operators, and privilege escalations.
 
-> 🎙 **Instructor Field Note:** In traditional software engineering, you never merge your own pull request without a code review. Why do we treat AI-generated SQL any differently? Establishing a multi-agent review loop prevents 90% of the runtime errors that slip past tired DBAs working late-night shifts.
+> **Field Note:** In traditional software engineering, you never merge your own pull request without a code review. Why do we treat AI-generated SQL any differently? Establishing a multi-agent review loop prevents 90% of the runtime errors that slip past tired DBAs working late-night shifts.
 
 ## 🎯 Section 2: Copilot Focus – Configuring Agent Personas
 
@@ -5810,7 +5835,7 @@ To safely leverage AI, we must implement a **Metadata-Only Security Model**:
 * **Separation of Concerns:** Diagnostic routines require access to engine telemetry, not row payloads.
 * **Zero-Trust Metadata:** By granting server-level operational visibility without table data rights, we give the AI the scalpel it needs without handing over the keys to the kingdom.
 
-> 🎙 **Instructor Field Note:** Early in the enterprise AI wave, a team connected an automated troubleshooting bot to their primary database using an `sa` connection string so it "wouldn't run into permission errors." Within two weeks, a diagnostic dump accidentally packaged customer email columns into a public debugging log. Never compromise your security perimeter for convenience. Build the guardrails first.
+> **Field Note:** Early in the enterprise AI wave, a team connected an automated troubleshooting bot to their primary database using an `sa` connection string so it "wouldn't run into permission errors." Within two weeks, a diagnostic dump accidentally packaged customer email columns into a public debugging log. Never compromise your security perimeter for convenience. Build the guardrails first.
 
 ## 🎯 Section 2: Copilot Focus – Least-Privilege Scaffolding
 
@@ -5964,7 +5989,7 @@ By the end of this module, you will be able to:
 | **IDE** | VS Code (v1.85+) or Azure Data Studio (v1.47+) | Must have GitHub Copilot Chat extension installed and active. |
 | **Source Control** | GitHub Account (Free, Pro, or Enterprise) | Required for Pull Requests and GitHub Actions execution. |
 | **LLM Endpoint** | Azure OpenAI or standard OpenAI API Key | Will be stored securely as a GitHub Repository Secret for the runner. |
-| **Target Engine** | SQL Server 2022 / Azure SQL Database | Local Developer edition is fine for testing the rejected scripts. |
+| **Target Engine** | SQL Server 2025 / Azure SQL Database | Local Developer edition is fine for testing the rejected scripts. |
 | **OS / Runner** | Ubuntu-latest (GitHub Hosted Runner) | Standard Linux runner environment for our CI/CD pipeline steps. |
 
 > 🇪🇺 **European Compliance Callout (GDPR):** 
@@ -6038,7 +6063,7 @@ By the end of this module, you will be able to:
 | :--- | :--- | :--- |
 | **IDE** | VS Code (v1.85+) or Azure Data Studio | Required for script authoring and folder manipulation. |
 | **Subscriptions** | Azure OpenAI API or GitHub Copilot API | Active API key required. We will use environment variables, *never* hardcode keys. |
-| **SQL Engine** | SQL Server 2022+ or Azure SQL | Used as the standard syntax target for modernization. |
+| **SQL Engine** | SQL Server 2025 or Azure SQL | Used as the standard syntax target for modernization. |
 | **Network / Ports** | Outbound TCP 443 (HTTPS) | Ensure corporate firewalls allow outbound API calls to `api.openai.com` or `*.openai.azure.com`. |
 | **OS / Runtime** | Windows 11 / Linux with Python 3.10+ | We will use Python for the orchestrator script today. |
 
@@ -6149,7 +6174,7 @@ Here is the deterministic architecture we are building today:
 [ Teams / Slack ] -> "Incident Auto-Resolved. No PagerDuty needed."
 ```
 
-> 🎙️ **Instructor Field Note**  
+> 🎙️ **Field Note**  
 > Let me tell you about a "resume-generating event" from a client last year. A junior DBA used an LLM to write an auto-expand script for `tempdb`. It worked beautifully. Unfortunately, the prompt didn't specify a maximum growth boundary. A Cartesian product query from the reporting team hit `tempdb`, the self-healing script fired repeatedly every 60 seconds, and it filled the entire Tier-1 SAN, taking down 40 other production instances. **Automation without boundaries is just a faster way to crash your datacenter.** Always enforce deterministic limits on AI output.
 
 ---
@@ -6385,7 +6410,7 @@ Here is the analytical flow we are building:
 [ DBA Review & Execution ] -> `ALTER DATABASE [DB] MODIFY (SERVICE_OBJECTIVE = 'HS_Gen5_4')`
 ```
 
-> 🎙️ **Instructor Field Note**  
+> 🎙️ **Field Note**  
 > I once had an enthusiastic junior DBA use an LLM to "optimize" our Azure SQL spend. The AI looked at *average* CPU, which was 5%, and recommended scaling down from 16 vCores to 2 vCores. The DBA ran the script. What the AI missed—because it wasn't asked—was that the ETL batch process maxed out the transaction log I/O throughput for two hours every night. The 2-vCore tier's IOPS limit choked the ETL, causing a massive SLA breach. **Never scale down based on CPU alone. I/O limits dictate PaaS survival.**
 
 ---
@@ -6580,7 +6605,7 @@ Here is the deterministic flow:
 [ Human Review ] -> You make the final call, apply the fix, and track the time saved.
 ```
 
-> 🎙️ **Instructor Field Note**  
+> 🎙️ **Field Note**  
 > Early in my AI journey, a developer submitted a ticket for a missing index. I blindly fed the dynamic management view (DMV) recommendation to an LLM and told it to write the `CREATE INDEX` script. It did. I deployed it. What the LLM didn't know—because I didn't enforce the Auditor Agent step—was that the table had 4 billion rows and 600 inserts a second. The new index caused massive PAGEIOLATCH_EX contention and brought the app down. **Never let the Writer Agent deploy code without the Auditor Agent cross-examining it first.**
 
 ---
@@ -6716,7 +6741,7 @@ By the end of this session, you will be able to:
 | :--- | :--- |
 | **IDE** | VS Code (latest) with GitHub Copilot & GitHub Actions extensions installed. |
 | **Subscriptions** | Active GitHub Copilot License (Business or Enterprise), Azure/AWS Sandbox. |
-| **SQL Server Engine** | SQL Server 2022 (Developer) or Azure SQL Database Sandbox. |
+| **SQL Server Engine** | SQL Server 2025 (Developer) or Azure SQL Database Sandbox. |
 | **Network / Endpoints** | Outbound HTTPS (TCP 443) to `api.github.com` and your test server. |
 | **OS** | Windows 11 / Server 2022, or macOS/Linux for cross-platform DBAs. |
 
@@ -6755,7 +6780,7 @@ You must act as the **State Manager**. You will use the AI Orchestrator workflow
 [ Human Data Architect ] -> Approves Chain of Thought -> Merges PR -> Deploys
 ```
 
-> 🎙️ **Instructor Field Note**  
+> 🎙️ **Field Note**  
 > I tried doing a zero-typing deployment for a client's inventory microservice last year. I got cocky and asked Copilot to generate everything in one massive prompt. The code looked beautiful. But when I ran it, the PowerShell script was authenticating using `sa`, the stored procs lacked `SET NOCOUNT ON`, and the CI/CD pipeline had no rollback step. It was a disaster waiting to happen. **AI is your exoskeleton, not your replacement. You still own the blast radius.** Segment your prompts and audit everything.
 
 ---
@@ -6874,7 +6899,7 @@ Congratulations. You have completed the 30-day transformation. You are no longer
 
 By the end of this session, you will be able to:
 - **Articulate** the architectural difference between public AI chatbots and secure IDE-integrated AI assistants.
-- **Construct** an enterprise-grade AI workspace within Azure Data Studio and SSMS 20+.
+- **Construct** an enterprise-grade AI workspace within Azure Data Studio and SSMS 22 / Azure Data Studio (latest).
 - **Enforce** strict context boundaries using `#file` and `@workspace` markers to prevent PII/metadata leakage.
 - **Diagnose** hallucinated T-SQL by scrutinizing AI-generated dynamic management view (DMV) joins.
 - **Validate** your setup by successfully prompting Copilot to generate a complex, schema-aware database discovery report.
@@ -6885,7 +6910,7 @@ By the end of this session, you will be able to:
 
 | Requirement | Specification |
 | :--- | :--- |
-| **IDE** | SSMS 20.x (latest build) OR Azure Data Studio (ADS) 1.48+ |
+| **IDE** | SSMS 22.x (latest build) OR Azure Data Studio (ADS) 1.48+ |
 | **Subscriptions** | Active GitHub Copilot License (Business or Enterprise preferred for telemetry block) |
 | **SQL Server Engine** | SQL Server 2019/2022 Developer Edition or local container |
 | **Network / Endpoints** | Outbound HTTPS (TCP 443) to `api.github.com` and Microsoft auth endpoints |
@@ -6908,7 +6933,7 @@ They are right. Out-of-the-box, an LLM doesn't know if you are running a 5MB blo
 Here is the deterministic architecture of how Copilot Chat interacts with your IDE:
 
 ```text
-[ IDE (SSMS 20+ / ADS) ] 
+[ IDE (SSMS 22 / Azure Data Studio (latest) / ADS) ] 
        |
        |-- (User highlights script or specifies #file)
        v
@@ -6925,7 +6950,7 @@ Here is the deterministic architecture of how Copilot Chat interacts with your I
 [ Copilot UI ] -> DBA Reviews, Audits, and Executes
 ```
 
-> 🎙️ **Instructor Field Note**  
+> 🎙️ **Field Note**  
 > I had a DBA at a healthcare client get fired last year. Why? They copied an entire 4,000-line stored procedure into a public, free-tier ChatGPT window to ask for performance tuning. That procedure contained hardcoded linked server passwords and patient PII schema definitions. **Public web chatbots are poison for enterprise DBAs.** You must do this inside a locked-down IDE with an enterprise Copilot license where your data is isolated. 
 
 ---
@@ -6957,7 +6982,7 @@ For this series, organize your local machine like this to maintain context:
 
 ## 🔬 Section 3: LAB 1 – Hands-on Laboratory
 
-Let's get this running. Open Azure Data Studio (or SSMS 20+). Follow my screen closely. Raise your hand if you hit an authentication loop.
+Let's get this running. Open Azure Data Studio (or SSMS 22 / Azure Data Studio (latest)). Follow my screen closely. Raise your hand if you hit an authentication loop.
 
 **Lab Overview Table**
 | Goal | Target Instance | Duration | Deliverables |
@@ -6978,7 +7003,7 @@ Open a new `.sql` file. Open the Copilot Chat pane.
 **Do not ask:** *"Write a query to find missing clustered indexes."*
 **Ask this:**
 
-> **Prompt:** `@workspace Read #file:schema_export.sql. Write a comprehensive T-SQL script compatible with SQL Server 2022 that finds all tables referenced in this schema file that are missing a clustered index (heap tables). Join against `sys.dm_db_index_physical_stats` to calculate the current fragmentation percentage and page count for these heaps. Exclude system tables and format the output for easy reading. Include a TRY/CATCH block.`
+> **Prompt:** `@workspace Read #file:schema_export.sql. Write a comprehensive T-SQL script compatible with SQL Server 2025 that finds all tables referenced in this schema file that are missing a clustered index (heap tables). Join against `sys.dm_db_index_physical_stats` to calculate the current fragmentation percentage and page count for these heaps. Exclude system tables and format the output for easy reading. Include a TRY/CATCH block.`
 
 Before you click "Insert at Cursor", read the output. Pause for 5 seconds.
 
@@ -7002,8 +7027,8 @@ Finished early? Ask Copilot to modify the script so that instead of just reporti
 | :--- | :--- | :--- |
 | **Copilot extension fails to authenticate** | Corporate proxy blocking `api.github.com`. | Request networking to whitelist GitHub Copilot endpoints or configure IDE HTTP proxy settings. |
 | **"I cannot access files outside the workspace"** | You used `#file` but the file isn't in your open folder. | Use `File > Open Folder` in ADS to open your `DBA-Copilot-Sandbox` directory first. |
-| **AI uses deprecated syntax or DMVs** | The LLM defaulted to an older SQL Server version. | Explicitly state "Compatible with SQL Server 2022" in your system prompt. |
-| **SSMS 20 Copilot features missing** | Preview features are not enabled. | Ensure you are on the latest SSMS 20 build and check Tools > Options for Copilot integration toggles. |
+| **AI uses deprecated syntax or DMVs** | The LLM defaulted to an older SQL Server version. | Explicitly state "Compatible with SQL Server 2025 (Compatibility Level 170)" in your system prompt. |
+| **SSMS 22 Copilot features missing** | Preview features are not enabled. | Ensure you are on the latest SSMS 22 build and check Tools > Options for Copilot integration toggles. |
 | **Token Limit Truncation** | Your `schema_export.sql` is 50,000 lines long. | Only export the schemas for the specific tables/modules you are tuning today, not the entire ERP system. |
 
 ---
@@ -7011,7 +7036,7 @@ Finished early? Ask Copilot to modify the script so that instead of just reporti
 ## ✅ Section 5: Day 1 Verification Checklist
 
 Ensure you have completed and understood the following before logging off today:
-- [ ] I have successfully authenticated GitHub Copilot inside Azure Data Studio or SSMS 20+.
+- [ ] I have successfully authenticated GitHub Copilot inside Azure Data Studio or SSMS 22 / Azure Data Studio (latest).
 - [ ] I understand why pasting raw enterprise code into a public web browser AI is a security violation.
 - [ ] I successfully used the `#file` marker to force Copilot to read my local T-SQL schema.
 - [ ] I reviewed the AI's DMV joins for accuracy before executing the discovery report.
@@ -7099,7 +7124,7 @@ Here is the analytical flow we are executing today:
 [ DBA Validates & Deploys ] -> Refactored Query & Indexes
 ```
 
-> 🎙️ **Instructor Field Note**  
+> 🎙️ **Field Note**  
 > Let me give you a warning from the trenches. I fed a massive execution plan to an AI, and it enthusiastically recommended a 5-column composite covering index. It looked brilliant on paper. It eliminated the Key Lookup entirely. But the table was our core transactional `Orders` table taking 5,000 inserts a second. The new index was so wide it caused massive page splits and `PAGEIOLATCH_EX` waits, bringing the app to its knees. **The AI only sees the read query you feed it; it is blind to your write workload.** Always validate the physical cost of a new index!
 
 ---
@@ -7286,7 +7311,7 @@ Here is the workflow:
 [ SSMS / ADS Execution ] -> Benchmark old vs new with STATISTICS IO
 ```
 
-> 🎙️ **Instructor Field Note**  
+> 🎙️ **Field Note**  
 > Three years ago, we had an "end-of-month billing calculation" that took 14 hours to run. It was a massive nested cursor. We fed it to an LLM, asked for a set-based rewrite, and it gave us a beautiful query utilizing `SUM() OVER(PARTITION BY...)`. The runtime dropped from 14 hours to 12 seconds. We felt like gods. Then accounting called. The AI had subtly mishandled a `NULL` coalescence rule deep in an `IF` statement inside the old cursor. We under-billed clients by $40,000. **Never, ever trust the AI's translation of business rules without rigorous A/B testing on boundary data.**
 
 ---
@@ -7319,7 +7344,7 @@ When dealing with massive legacy scripts, you cannot ask the AI to rewrite the w
 
 ## 🔬 Section 3: LAB 3 – Hands-on Laboratory
 
-Alright, open Azure Data Studio or VS Code. We are going to surgically remove a cursor. 
+Alright, open SSMS 22 / Azure Data Studio (latest) or VS Code. We are going to surgically remove a cursor. 
 
 **Lab Overview Table**
 | Goal | Target Instance | Duration | Deliverables |
@@ -7419,7 +7444,7 @@ Finished early? Ask Copilot to refactor its own set-based query to use a Common 
 | Issue / Error Message | Root Cause | Field-Tested Fix |
 | :--- | :--- | :--- |
 | **AI rewrite drops complex IF/ELSE logic** | Token truncation or deep nesting inside the cursor confused the LLM. | Ask Copilot to explicitly list all `IF` conditions from the cursor and map them to a `CASE` expression. |
-| **"Windowed functions do not support..."** | AI hallucinated invalid syntax for `ORDER BY` inside an aggregate. | Remind the AI to strictly adhere to SQL Server 2022 Window Function compatibility guidelines. |
+| **"Windowed functions do not support..."** | AI hallucinated invalid syntax for `ORDER BY` inside an aggregate. | Remind the AI to strictly adhere to SQL Server 2025 Window Function compatibility guidelines. |
 | **Massive tempdb bloat during rewrite execution** | The set-based query lacks supporting indexes for the `PARTITION BY` and `ORDER BY` clauses. | Prompt AI: "Generate the optimal supporting index for this window function query." |
 | **Logic translation is completely wrong** | You highlighted 1,500 lines at once. | Break the procedure into smaller logical chunks. Use `/explain` on one block at a time. |
 | **A/B Testing shows mismatched row counts** | The legacy cursor filtered `NULL` values silently; the set-based query includes them. | Always use `EXCEPT` clauses to compare old cursor outputs vs. new set-based outputs during testing. |
@@ -7517,7 +7542,7 @@ Here is the deterministic flow we are building today:
 [ DBA Reviews & Deploys ] -> Production-Ready Automation Pipeline
 ```
 
-> 🎙️ **Instructor Field Note**  
+> 🎙️ **Field Note**  
 > Early in my automation career, I wrote a PowerShell script to drop empty tables. I missed a standard `-ErrorAction Stop` inside the loop. When the network blipped, the script lost its context variable, defaulted to `$null`, and proceeded to blindly drop every table it could reach. **Never deploy an AI-generated PowerShell script that lacks strict error handling.** Today, we will force Copilot to code defensively by default.
 
 ---
@@ -7701,7 +7726,7 @@ Here is the deterministic architectural flow for today's lab:
 [ DBA Executes ] -> Issue resolved in 3 minutes instead of 30.
 ```
 
-> 🎙️ **Instructor Field Note**  
+> 🎙️ **Field Note**  
 > Early in my career, during a catastrophic SAN failure, we had to fail over our primary AG. The "Official Runbook" on our SharePoint site was three years out of date. It referenced servers that had been decommissioned, and the manual T-SQL commands threw syntax errors. We lost two hours of RTO just trying to figure out the current state of the cluster. **Static runbooks rot. Dynamic, AI-generated runbooks—fed with real-time metadata—are the future of incident response.**
 
 ---
@@ -7758,7 +7783,7 @@ Create a file named `cluster_topology.json` in your workspace. We use this so th
 
 Open Copilot Chat. We need a script that finds the problem and writes the fix.
 
-> **Prompt:** `@workspace Read #file:cluster_topology.json. I need a T-SQL script compatible with SQL Server 2022 to troubleshoot this Availability Group. Write a query against sys.dm_hadr_database_replica_states joined to sys.availability_databases_cluster to find any databases that are in a 'SUSPENDED' state. The script must dynamically generate and PRINT the exact ALTER DATABASE [DBName] SET HADR RESUME commands so I can easily copy and execute them.`
+> **Prompt:** `@workspace Read #file:cluster_topology.json. I need a T-SQL script compatible with SQL Server 2025 to troubleshoot this Availability Group. Write a query against sys.dm_hadr_database_replica_states joined to sys.availability_databases_cluster to find any databases that are in a 'SUSPENDED' state. The script must dynamically generate and PRINT the exact ALTER DATABASE [DBName] SET HADR RESUME commands so I can easily copy and execute them.`
 
 🔍 **Pause & Inspect Checkpoint**
 Look at the generated T-SQL before you save it:
@@ -7883,7 +7908,7 @@ Here is the deterministic architectural flow for today's automated audit:
 [ Windows Security Log / File ] -> Real-time tracking of Privilege Escalation
 ```
 
-> 🎙️ **Instructor Field Note**  
+> 🎙️ **Field Note**  
 > I once took over an environment for a major retailer. To prep for an audit, I used a quick script and found 45 accounts mapped to `db_owner`. I told a junior DBA to clean it up. He used an AI prompt that just dropped and recreated the users with `db_datareader`. It turned out one of those "users" was the service account for the payment gateway, which needed `EXECUTE` permissions. We took down e-commerce for 20 minutes. **Never let AI apply security remediations directly to production without a staging test.** Least privilege means giving them exactly what they need, which requires application context the AI doesn't inherently possess.
 
 ---
@@ -7929,7 +7954,7 @@ Open your IDEs. Let's run a security audit on your local instance.
 
 Open Copilot Chat. We need to build our diagnostic tool. 
 
-> **Prompt:** `Write a comprehensive T-SQL script compatible with SQL Server 2022 to identify security risks. The script must return three separate result sets: 1) All logins holding the 'sysadmin' server role (excluding standard MS/System accounts). 2) All users in the current database mapped to the 'db_owner' role (excluding dbo). 3) All orphaned users in the current database (users without corresponding server logins). Use standard sys.server_principals and sys.database_principals catalog views.`
+> **Prompt:** `Write a comprehensive T-SQL script compatible with SQL Server 2025 to identify security risks. The script must return three separate result sets: 1) All logins holding the 'sysadmin' server role (excluding standard MS/System accounts). 2) All users in the current database mapped to the 'db_owner' role (excluding dbo). 3) All orphaned users in the current database (users without corresponding server logins). Use standard sys.server_principals and sys.database_principals catalog views.`
 
 Before you hit execute, let's look at the damage.
 
@@ -8018,7 +8043,7 @@ By the end of this session, you will be able to:
 | Requirement | Specification |
 | :--- | :--- |
 | **IDE** | VS Code (latest) with GitHub Copilot, Copilot Chat, and GitHub Pull Requests extensions. |
-| **Subscriptions** | Active GitHub Copilot License (Business/Enterprise). |
+| **Subscriptions** | Active GitHub Copilot **Business or Enterprise** license (required for regulated environments). |
 | **SQL Server Engine** | Azure SQL Database or AWS RDS (Target Cloud Environment). |
 | **Network / Endpoints** | Outbound HTTPS (TCP 443) to `api.github.com` and your Git repository. |
 | **OS** | Windows 10/11, Server 2022, or macOS/Linux. |
@@ -8055,7 +8080,7 @@ Here is the deterministic flow of a multi-agent migration:
 [ Human DBA: The Auditor ] -> Reviews the Pull Request -> Approves for Deployment
 ```
 
-> 🎙️ **Instructor Field Note**  
+> 🎙️ **Field Note**  
 > We had a massive migration to Azure SQL last year. The legacy system heavily used cross-database queries (which Azure SQL DB doesn't support natively without Elastic Queries). Instead of finding them manually, we built an AI agent to scan 2,000 files, flag every three-part naming convention, and rewrite them to use external tables. What would have taken four months took three days. But remember: the AI generated a circular dependency on two views that broke the initial deployment. **The AI does the heavy lifting; you do the dependency validation.**
 
 ---
