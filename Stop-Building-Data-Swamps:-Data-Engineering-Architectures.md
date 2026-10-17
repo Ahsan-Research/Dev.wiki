@@ -36,6 +36,9 @@ In the real world, business leaders have two demands that naturally hate each ot
 
 If you wait for the batch job to verify everything, the fraudster is already on a beach in the Bahamas. If you trust raw, unverified streams for your Wall Street earnings report, you go to jail. **Lambda Architecture** was born to solve this exact tug-of-war by splitting your data highway into two parallel lanes: a fast lane for right now, and a heavy-duty truth lane for permanent history.
 
+<img width="1024" height="572" alt="image" src="https://github.com/user-attachments/assets/979d73ba-0aec-49c3-83aa-a8472074a6dc" />
+
+
 ### 2. What, Why, and When to Use
 * **WHAT It Is:** A dual-pipeline data architecture that processes incoming data simultaneously through a low-latency **Speed Layer (Real-Time)** and a high-accuracy, comprehensive **Batch Layer**, merging both views inside a **Unified Query Interface** at the **Serving Layer**.
 * **WHY It Exists:** Streaming engines are fast but often approximate or vulnerable to late-arriving, out-of-order data. Batch engines are slow but exhaustive and exact. Lambda combines both so you never have to choose between speed and truth.
@@ -91,6 +94,9 @@ If you have ever been on a data engineering team maintaining a Lambda architectu
 
 One day, Jay Kreps (co-creator of Apache Kafka) asked a revolutionary question: *"Why do we have a separate batch system at all? A batch is just a stream bounded by a start time and an end time."* **Kappa Architecture** throws the entire Batch Layer into the trash can. It treats *every* piece of data in your company as a continuous, real-time event stream—giving you one pipeline, one codebase, and real-time insights by default.
 
+<img width="1024" height="572" alt="image" src="https://github.com/user-attachments/assets/332a2383-3cef-4685-b6a1-154b4c02a5f8" />
+
+
 ### 2. What, Why, and When to Use
 * **WHAT It Is:** A streaming-first architecture where all data flows through a single **Stream Processing Layer** (`Ingest` $\rightarrow$ `Process` $\rightarrow$ `Persist`), backed by an immutable, long-term **Event Log / Stream Store** in the **Storage Layer**, and served directly via a **Real-time Query Interface**.
 * **WHY It Exists:** To eliminate the operational complexity, code duplication, and data drift between speed and batch layers in Lambda. If your transformation logic changes, you simply replay the historical event log through your stream processor.
@@ -145,6 +151,9 @@ Let’s move down to **Architecture 02** on our board. Notice how clean this dia
 How many times has an executive walked up to your desk and said, *"Hey, we want to build an AI model to predict which customers are about to cancel their subscriptions based on their mouse-hover patterns from last year"*—only for you to reply, *"Uh, we didn't have a table for mouse-hover patterns in the database, so we deleted all those logs"*?
 
 Traditional databases force you to decide what questions you want to ask *before* you store the data (Schema-on-Write). **Data Lake Architecture** flips that on its head. It says: storage is cheap, and future AI/analytics use cases are unpredictable—so let's capture *everything* in its raw, native format now, organize it into progressive quality zones, and let any compute engine analyze it later.
+
+<img width="1024" height="572" alt="image" src="https://github.com/user-attachments/assets/18ee7802-4fcb-4e73-8b74-d45d8a9b775b" />
+
 
 ### 2. What, Why, and When to Use
 * **WHAT It Is:** A centralized, scale-out storage architecture where raw data from any source is ingested into a **Data Lake** organized into three progressive refinement tiers (**Raw Zone** $\rightarrow$ **Trusted Zone** $\rightarrow$ **Curated Zone**), protected by a foundational **Catalog & Governance Layer**, and analyzed by a flexible **Processing Layer** (**Batch Processing**, **Stream Processing**, and **Interactive Analytics**).
@@ -207,6 +216,9 @@ Every few years, a tech pundit writes a blog post claiming the Data Warehouse is
 
 Why? Because when the VP of Finance filters Q3 revenue by region, product SKU, and sales rep, she doesn't want to hear about your raw JSON logs. She wants **consistent, governed, mathematically certified numbers**, and she wants the chart to render in 300 milliseconds. The Data Warehouse is the tailored suit-and-tie of data engineering: structured, disciplined, and built from the ground up for blazing-fast analytical queries.
 
+<img width="1024" height="572" alt="image" src="https://github.com/user-attachments/assets/7f11360d-f495-4cc9-aaed-5e177e703c9a" />
+
+
 ### 2. What, Why, and When to Use
 * **WHAT It Is:** A structured relational analytical architecture where source data passes through a rigorous **ETL / ELT Layer** (`Extract` $\rightarrow$ `Transform` $\rightarrow$ `Load`), is modeled into dimensional **Star / Snowflake Schemas** and departmental **Marts / Data Products** inside a **Data Warehouse**, governed by end-to-end **Governance & Security**, and served to a **Consumption Layer** (**BI / Reporting**, **Ad-hoc Queries**, **Data Science**).
 * **WHY It Exists:** Operational OLTP databases are optimized for writing single rows quickly, which makes them terrible at scanning 500 million rows for a 5-year trend report. Data Warehouses use columnar storage, MPP (Massively Parallel Processing), and dimensional schemas to make complex aggregations fly.
@@ -264,6 +276,9 @@ Why? Because in a centralized Lake or Warehouse, one central team of 12 data eng
 
 Pioneered by Zhamak Dehghani, **Data Mesh Architecture** solves this organizational logjam. It recognizes that scaling data in a massive enterprise isn't a storage problem—it's a *people and ownership* problem. Instead of funneling all the world's data through one exhausted central team, Data Mesh decentralizes ownership back to the business domains that actually create and understand the data, while empowering them with a shared, self-serve platform.
 
+<img width="1024" height="572" alt="image" src="https://github.com/user-attachments/assets/d567ba86-f3c0-4624-a7e7-9058be5ffea8" />
+
+
 ### 2. What, Why, and When to Use
 * **WHAT It Is:** A decentralized socio-technical architecture where individual business units (**Domain 1**, **Domain 2**, ... **Domain N**) own their own end-to-end data pipelines (`Ingest` $\rightarrow$ `Process` $\rightarrow$ `Serve`) and publish certified **Domain Data Products**, all built atop a unified **Platform Layer (Self-Serve)** that provides standardized **Data Catalog**, **Governance**, **Security**, **Observability**, and **Infrastructure**.
 * **WHY It Exists:** Central data teams fail at scale because they lack deep domain context and become organizational bottlenecks. Data Mesh applies the philosophy of domain-driven microservices to analytical data.
@@ -316,6 +331,9 @@ Alright class, look at **Architecture 05** at the bottom of our guide. Notice ho
 ---
 
 ## Master Comparison & Decision Matrix (2026 Edition)
+
+<img width="1024" height="572" alt="image" src="https://github.com/user-attachments/assets/5c73ef04-1814-441d-a088-91b86153d100" />
+
 
 When your CTO or client asks which architecture you should build next quarter, use this cheat sheet to match the pattern to the business problem:
 
