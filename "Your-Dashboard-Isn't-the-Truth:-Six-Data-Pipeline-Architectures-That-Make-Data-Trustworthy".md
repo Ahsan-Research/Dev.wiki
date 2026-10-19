@@ -196,6 +196,9 @@ But CDC does not make source overhead disappear, and it is not a complete busine
 
 In a log-based design, the database records transactions in its log. A capture process obtains eligible changes and exposes them through change tables or a connector, then downstream systems consume and apply those changes.
 
+<img width="1024" height="572" alt="image" src="https://github.com/user-attachments/assets/41c6a008-f07d-46cc-af07-0dfa1ed20ed7" />
+
+
 **Operational DB → Database change capture → Connector or message bus → Lake, warehouse, search index, or service.**
 
 Examples include native SQL Server CDC and connectors such as Debezium. The exact capture mechanism differs by database and connector; for SQL Server, Debezium commonly consumes **native CDC change tables**, so don't assume every connector independently tails the raw transaction log.
@@ -239,6 +242,10 @@ Without transformation, you're not building an analytics platform. You're buildi
 This is the stage that turns **raw facts into consistent business definitions**.
 
 ### How it works
+
+<img width="1024" height="572" alt="image" src="https://github.com/user-attachments/assets/c09b39b4-58f0-4a17-a216-ef98ab5a11e7" />
+
+
 
 Two common patterns are worth separating:
 
@@ -304,6 +311,10 @@ Workflow tools such as Apache Airflow define tasks and dependencies in a **DAG �
 
 A simplified daily workflow might be:
 
+<img width="1024" height="572" alt="image" src="https://github.com/user-attachments/assets/2676bf5b-b856-44f0-9728-21deea10b2cc" />
+
+
+
 **Wait for complete source data → Validate arrival → Load staging → Run transformations → Reconcile totals → Publish report → Notify consumers.**
 
 Notice the change from a naïve pipeline: we publish **after** validation and reconciliation. Not “at 6:00 a.m. whether the numbers are right or not.”
@@ -349,6 +360,9 @@ A pipeline that runs for 30 seconds and returns the wrong numbers is not healthy
 Monitoring tells us what is happening. Governance defines what is allowed and who is accountable. They belong together, but they are not synonyms.
 
 ### How it works
+
+<img width="1024" height="572" alt="image" src="https://github.com/user-attachments/assets/1aaf18de-f392-41bc-af99-ed67f1729246" />
+
 
 I divide the signals into four groups:
 
