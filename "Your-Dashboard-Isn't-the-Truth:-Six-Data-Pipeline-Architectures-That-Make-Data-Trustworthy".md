@@ -77,6 +77,9 @@ And please don't let anyone tell you batch is “legacy.” I have seen modern-l
 
 The basic pattern is simple:
 
+<img width="1024" height="572" alt="image" src="https://github.com/user-attachments/assets/04d47ab6-e5c9-44e3-a818-cf7b3c526516" />
+
+
 **Source systems → Extract or export → Landing/staging area → Validation → Raw data lake or warehouse.**
 
 Suppose we ingest yesterday's orders. A scheduler starts an export for a defined business interval. The pipeline writes files to a landing location, records the extraction window and source watermark, validates row counts and file integrity, then publishes the completed dataset for downstream processing.
@@ -133,6 +136,9 @@ But here's a nuance: streaming doesn't magically guarantee zero latency, exactly
 ### How it works
 
 A common architecture looks like this:
+
+<img width="1024" height="572" alt="image" src="https://github.com/user-attachments/assets/765d7d7b-4ce8-4d61-a857-b399a2210aa0" />
+
 
 **Event producers → Durable event broker (such as Kafka) → Stream processor (such as Flink or Spark Structured Streaming) → Materialized views, serving stores, alerts, or downstream storage.**
 
