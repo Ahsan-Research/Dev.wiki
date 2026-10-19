@@ -456,6 +456,8 @@ Notice that the last three usually apply regardless of how data arrives. **The r
 
 And don't forget the economics. Faster processing has an infrastructure, operational, and human cost. If stakeholders only need a correct daily answer, delivering a constantly changing approximation every 300 milliseconds may be an expensive way to create confusion.
 
+<img width="1024" height="572" alt="image" src="https://github.com/user-attachments/assets/5af29cbb-7b26-4657-bf64-1ba874eb5731" />
+
 ---
 
 ## Five Questions I Want Every Data Engineer to Ask Before Going Live
