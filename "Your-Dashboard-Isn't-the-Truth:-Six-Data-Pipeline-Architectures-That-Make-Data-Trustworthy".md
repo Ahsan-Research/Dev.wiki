@@ -1,7 +1,7 @@
 
 <img width="2048" height="2048" alt="image" src="https://github.com/user-attachments/assets/0ade7870-e9b0-4fa1-b934-503957c8e4aa" />
 
-"A practitioner's conference talk on why pipelines exist, how they work, and what breaks in production"
+"Talk on why pipelines exist, how they work, and what breaks in production"
 
 # Your Dashboard Isn't the Truth
 
@@ -24,7 +24,7 @@ It's Monday, 8:45 a.m. You've just arrived at the office. Your laptop is open. Y
 
 Then the CFO appears.
 
-She holds up two screens. One says the business made **$2.2 million** over the weekend. The other says **$3.8 million**.
+She holds up two screens. One says the business made **$4.2 million** over the weekend. The other says **$3.8 million**.
 
 She asks, very calmly—which is somehow worse than shouting—**“Which number is correct?”**
 
