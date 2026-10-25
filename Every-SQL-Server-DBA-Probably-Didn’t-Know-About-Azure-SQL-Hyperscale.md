@@ -1,6 +1,9 @@
 **By Ahsan Kabir**  
 ---
 
+<img width="1024" height="207" alt="image" src="https://github.com/user-attachments/assets/9c6fac32-04b6-4a51-8a2c-ae3eb1b510ed" />
+
+
 If you’ve spent any time in the trenches as a SQL Server DBA, you know the precise brand of dread that comes with a multi-terabyte database.
 
 You know what it feels like to watch a weekend index rebuild crawl like a glacier.  
