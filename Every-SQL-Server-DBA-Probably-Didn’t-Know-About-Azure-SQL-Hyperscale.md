@@ -152,6 +152,8 @@ Hyperscale is powerful, but it is not a silver bullet:
    The architecture is brilliant. The engine still needs an experienced DBA who understands the workload, the business rules, and the blast radius.
 
 ---
+<img width="809" height="1024" alt="image" src="https://github.com/user-attachments/assets/9d3da716-3bef-4977-b6db-7e8de91c4026" />
+
 
 ## In a Summary 
 
