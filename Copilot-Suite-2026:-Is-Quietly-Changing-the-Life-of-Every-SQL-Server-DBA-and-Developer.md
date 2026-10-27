@@ -7,7 +7,8 @@ This is not another “AI will replace DBAs” piece. It’s the opposite. It’
 
 If you live in SSMS, Azure Data Studio, GitHub Copilot, and the pressure of production systems, this is for you.
 
-<img width="1024" height="572" alt="image" src="https://github.com/user-attachments/assets/17260d82-e712-4a10-8137-611153744ce8" />
+<img width="1024" height="559" alt="image" src="https://github.com/user-attachments/assets/eae56645-7026-4e59-8774-a5ce19858fd9" />
+
 
 ---
 
@@ -38,6 +39,9 @@ Earlier tools were largely file-bound and reactive. They treated T-SQL like stat
 We spent a lot of time translating our environment into prompts just to get a half-useful answer back. GitHub Copilot lived mainly in application development environments, while our triage happened in SSMS, Azure Portal, and monitoring tools. We remained the permanent human glue holding everything together.
 
 The 2026 suite closes that gap by grounding itself in enterprise context through Microsoft IQ and Fabric IQ. It can see more of the living system instead of only the text you paste into a window.
+
+---
+<img width="1024" height="572" alt="image" src="https://github.com/user-attachments/assets/17260d82-e712-4a10-8137-611153744ce8" />
 
 ---
 
