@@ -396,3 +396,243 @@ Because sometimes the database isn't slow.
 6. Microsoft Learn — [Database Instructions in GitHub Copilot for SSMS](https://learn.microsoft.com/en-us/ssms/github-copilot/database-instructions). Database context guidance and its version-specific prerequisites.
 
 **Verification boundary:** No production database, SSMS installation, Copilot account, benchmark workload, or customer incident was tested for this article. The example SQL is conceptual and must be tested before reuse. Neither a successful compilation nor model agreement is proof of correctness, performance, or operational safety.
+
+
+# The Index That Made One Query Fast and the Whole System Slower
+
+**A realistic release-night story about how experienced SQL Server DBAs and developers actually find the real problem using Query Store, execution plans, telemetry, GitHub Copilot, and disciplined automation**
+
+It was 11:47 p.m. on a Thursday release night.
+
+The deployment had gone in cleanly. The application team was already celebrating in the Teams channel. Then the first alerts started landing: checkout latency was climbing, and a handful of “payment authorization timeout” tickets appeared. By 12:10 a.m. the average checkout time had moved from ~180 ms to just over 1.4 seconds. Not a full outage, but bad enough that the on-call rotation was activated.
+
+I’ve been on both sides of this call more times than I care to count — as the DBA staring at wait stats and as the developer who just pushed what looked like a harmless performance improvement. What follows is a composite of several real nights, cleaned up and made specific so the lessons are clear.
+
+---
+
+## What the Team Saw First
+
+The first thing everyone looked at was the obvious candidate: a newly introduced query that fetched recent order history for the logged-in customer. In staging it had been slow. Someone (with the help of GitHub Copilot) had added a covering index and the query went from 80 ms to 4 ms. The PR was approved. Everyone was happy.
+
+On production, that same query was indeed fast. Query Store confirmed it. The problem was everything else.
+
+This is the less-discussed failure mode I want to highlight:
+
+> **Teams often optimize one query so successfully that they make the overall workload slower.**
+
+The new index was great for the order-history query. It was terrible for the high-volume insert and update path that wrote new orders and payment records. Those writes now had to maintain an extra nonclustered index on a hot table during peak traffic. Logical writes went up, PAGEIOLATCH and WRITELOG waits increased, and the checkout pipeline — which is dominated by writes — slowed down.
+
+The single-query win created a system-level loss.
+
+---
+
+## How Experienced Teams Actually Investigate
+
+Here is the sequence that worked that night. It is deliberately boring and measurable.
+
+### 1. Establish the time boundary first
+
+We did not start by guessing indexes. We started by asking:
+
+- When did the regression begin?
+- Which queries or plans changed behavior in that window?
+- Did the overall workload shape change, or only a few statements?
+
+Query Store + the deployment timestamp answered the first two questions quickly.
+
+We pulled a narrow window (the 30 minutes before and after the release) and looked at:
+
+- Top consumers by total duration and total CPU
+- Plan changes for the same query_id
+- Wait categories that moved the most
+
+The order-history query looked better. Several write-heavy procedures looked worse. That single observation already changed the conversation from “the new query is slow” to “something about the release is hurting the write path.”
+
+### 2. Use GitHub Copilot for structured analysis, not for “the answer”
+
+Inside SSMS we used Copilot the same way a senior engineer uses a junior: give it clean evidence and force it to stay inside the evidence.
+
+We fed it:
+
+- The before/after plan XML for the order-history query
+- The before/after runtime stats for the top write procedures
+- A short list of the new indexes that shipped in the release
+- The exact deployment time
+
+The prompt was deliberately constrained:
+
+```text
+You are assisting a senior SQL Server DBA and application developer.
+Analyze only the telemetry and plans provided below.
+Do not invent missing data.
+
+1. Identify which statements improved and which degraded after the deployment.
+2. For each degraded statement, list the most likely contributing changes from the release.
+3. Separate single-query improvements from overall workload impact.
+4. Suggest the smallest set of measurements we should take next in staging.
+5. Do not recommend production changes yet.
+```
+
+Copilot correctly highlighted that the new covering index on the Orders table was the strongest candidate for the write regression. It also correctly noted that the order-history query itself was no longer the problem. That saved us from spending the night tuning a query that was already fast.
+
+### 3. Reproduce the write impact in staging with realistic concurrency
+
+This is where many teams go wrong. They test the SELECT in isolation and declare victory.
+
+We did the opposite. We took the new index into a staging environment that had:
+
+- A realistic data distribution
+- Concurrent order-insert and payment-update traffic
+- The same compatibility level and max degree of parallelism settings as production
+
+We measured three things before and after the index:
+
+- Duration and logical writes of the high-volume write procedures
+- Average and p95 checkout latency under load
+- Transaction log generation rate
+
+The numbers were unambiguous. The single SELECT was faster. The overall checkout path was slower. The extra index maintenance was the dominant cost.
+
+### 4. Controlled automation for the repetitive parts only
+
+We did not let any tool touch production. We did use controlled automation for three safe tasks:
+
+- Pulling the same Query Store window every 10 minutes so we could see whether the regression was still growing
+- Capturing a consistent set of wait stats and file I/O stats
+- Packaging the before/after plans and runtime numbers into a single evidence folder
+
+Everything that could change data or schema stayed behind a human approval gate.
+
+---
+
+## The Actual Root Cause (and the Fix)
+
+The root cause was straightforward once we stopped looking only at the query that “looked” slow:
+
+- A new nonclustered covering index on the Orders table dramatically helped one read path.
+- The same table received a high rate of inserts and updates during checkout.
+- The additional index maintenance increased write latency enough to move the entire checkout distribution.
+
+The fix was not “remove the index and suffer.” It was:
+
+1. Keep the index, but make it filtered so it only covered the rows the order-history query actually needed.
+2. Confirm in staging that the filtered index still gave the SELECT its win while dramatically reducing the write overhead.
+3. Deploy the filtered version with a clear rollback plan and explicit success metrics (checkout p95 and write procedure duration).
+
+After the filtered index went in, the SELECT stayed fast and the overall checkout latency returned to normal.
+
+---
+
+## Different Example Code: Finding Workload-Level Regressions
+
+Here is a different set of diagnostic scripts from the ones used in previous articles. These focus on comparing total workload impact rather than single-query averages.
+
+### 1. Identify statements whose total impact moved the most
+
+```sql
+-- Compare total duration impact in two Query Store windows
+-- Window A = before release, Window B = after release
+DECLARE @BeforeStart datetimeoffset = '2026-10-29 22:00:00 -05:00';
+DECLARE @BeforeEnd   datetimeoffset = '2026-10-29 23:00:00 -05:00';
+DECLARE @AfterStart  datetimeoffset = '2026-10-29 23:15:00 -05:00';
+DECLARE @AfterEnd    datetimeoffset = '2026-10-30 00:15:00 -05:00';
+
+;WITH BeforeStats AS (
+    SELECT
+        q.query_id,
+        SUM(rs.count_executions) AS execs,
+        SUM(rs.avg_duration * rs.count_executions) AS total_duration_us
+    FROM sys.query_store_query q
+    JOIN sys.query_store_plan p ON p.query_id = q.query_id
+    JOIN sys.query_store_runtime_stats rs ON rs.plan_id = p.plan_id
+    JOIN sys.query_store_runtime_stats_interval i
+        ON i.runtime_stats_interval_id = rs.runtime_stats_interval_id
+    WHERE i.start_time >= @BeforeStart AND i.end_time <= @BeforeEnd
+      AND rs.execution_type = 0
+    GROUP BY q.query_id
+),
+AfterStats AS (
+    SELECT
+        q.query_id,
+        SUM(rs.count_executions) AS execs,
+        SUM(rs.avg_duration * rs.count_executions) AS total_duration_us
+    FROM sys.query_store_query q
+    JOIN sys.query_store_plan p ON p.query_id = q.query_id
+    JOIN sys.query_store_runtime_stats rs ON rs.plan_id = p.plan_id
+    JOIN sys.query_store_runtime_stats_interval i
+        ON i.runtime_stats_interval_id = rs.runtime_stats_interval_id
+    WHERE i.start_time >= @AfterStart AND i.end_time <= @AfterEnd
+      AND rs.execution_type = 0
+    GROUP BY q.query_id
+)
+SELECT
+    COALESCE(b.query_id, a.query_id) AS query_id,
+    b.execs AS before_execs,
+    a.execs AS after_execs,
+    CAST(b.total_duration_us / 1000.0 AS decimal(18,1)) AS before_total_ms,
+    CAST(a.total_duration_us / 1000.0 AS decimal(18,1)) AS after_total_ms,
+    CAST((a.total_duration_us - b.total_duration_us) / 1000.0 AS decimal(18,1)) AS delta_total_ms
+FROM BeforeStats b
+FULL OUTER JOIN AfterStats a ON a.query_id = b.query_id
+ORDER BY ABS(ISNULL(a.total_duration_us,0) - ISNULL(b.total_duration_us,0)) DESC;
+```
+
+### 2. Check whether a new index is hurting writes
+
+```sql
+-- Simple operational check: look at write-related waits and log flush latency
+-- around the time the new index became active
+SELECT
+    wait_type,
+    waiting_tasks_count,
+    wait_time_ms,
+    signal_wait_time_ms
+FROM sys.dm_os_wait_stats
+WHERE wait_type IN (
+    'WRITELOG',
+    'PAGEIOLATCH_EX',
+    'PAGEIOLATCH_SH',
+    'PAGELATCH_EX',
+    'PAGELATCH_SH',
+    'LOGBUFFER'
+)
+ORDER BY wait_time_ms DESC;
+```
+
+These two queries push the investigation toward total impact and write-path cost instead of single-statement averages.
+
+---
+
+## Lessons That Actually Stick
+
+1. **A fast query is not the same as a healthy workload.**  
+   Always measure the statements that dominate total duration and total CPU, not just the one that looks ugly in isolation.
+
+2. **GitHub Copilot is excellent at organizing evidence and generating testable hypotheses.**  
+   It is a poor replacement for measured proof and human judgment about production risk.
+
+3. **Staging must include the write path.**  
+   If your test only exercises the SELECT, you will miss the index-maintenance cost that shows up under real concurrency.
+
+4. **Record the negative result.**  
+   The fact that the original covering index helped one query and hurt the system is valuable knowledge. Put it in the case library so the next engineer does not repeat the same experiment.
+
+5. **Automation should collect and package evidence. Humans should still own every change that can affect data or schema.**
+
+---
+
+## Closing
+
+Release nights will keep happening. New indexes will keep looking attractive in isolation. The teams that get through those nights cleanly are the ones that treat “what changed for the whole workload?” as a first-class question instead of an afterthought.
+
+Use Query Store and telemetry to establish the facts.  
+Use GitHub Copilot to organize those facts and propose the next measurement.  
+Use staging to prove impact on both the target query and the surrounding workload.  
+Use controlled automation only for the repetitive collection work.  
+Keep the final decision with the people who understand the business risk.
+
+That combination does not eliminate tough nights. It just makes them shorter, clearer, and far less likely to end with an index that helps one statement while quietly damaging everything else.
+
+---
+
+*Written for SQL Server DBAs and developers who have lived through release-night regressions and want a more reliable way to find the real problem.*
