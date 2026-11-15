@@ -1271,6 +1271,602 @@ A seasoned DBA is not the person who knows the most magic commands. It's the per
 5. **Apply lasting correction.** Tune top resource consumers, shorten transactions, add capacity only if measured contention remains. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
 6. **Verify and close.** Compare peak-hour p95 latency, queue depth, throughput and resource headroom on equivalent business days. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
 
+---
+
+# Case 003 — Queries Are Fast in SSMS but Slow in the Application
+
+
+> **The golden rule:** “It runs fast in SSMS” does **not** mean “SQL Server is innocent.” Until the application and SSMS execute the same command with the same parameters, types, connection context, and result-consumption behavior, you have not performed the same test.
+
+## The 11:20 AM mystery: “But it runs in 150 milliseconds on my laptop!”
+
+It's Wednesday at 11:20 AM. The customer-support dashboard has begun timing out. The application engineer calls:
+
+> “The customer-order endpoint sometimes times out after 30 seconds. I copied the SELECT into SSMS, clicked Execute, and it finished instantly. This cannot be a database problem, right?”
+
+There is a familiar DBA trap hiding in that sentence. The developer may have tested a different customer, a slightly different query, a different data type, a different default connection setting, or a query that returns only a few hundred rows instead of 150,000. SSMS is also not doing everything the application does after SQL Server begins sending the results. Some applications deserialize rows, call other services, build large JSON documents, and only then send the HTTP response.
+
+Don't blame SQL Server just because the endpoint timed out. And don't declare the database healthy just because a query finished quickly in SSMS. **Measure the whole journey.**
+
+### Illustrative incident timeline
+
+| Item | Healthy state | During incident |
+|---|---:|---:|
+| Endpoint | `GET /api/customers/{id}/orders` | Same endpoint |
+| Application p95 | 420 ms | 30,000 ms (timeout) |
+| SSMS test (different customer) | 150 ms | 150 ms |
+| SQL CPU across instance | Normal | Normal |
+| Main symptom | Fast pages | Some customers time out |
+
+*The characters, timings and results in this chapter are fictional teaching examples, not measurements from a real production system.*
+
+**Our working hypotheses:** parameter-sensitive plan behavior, client-versus-SSMS connection SET options, an application parameter type mismatch, slow result fetching/serialization, or a network hop. We will keep these possibilities separate until the evidence supports one or more of them.
+
+## The 60-second DBA decision map
+
+| What you observe | What it suggests | Where to go next |
+|---|---|---|
+| SSMS uses customer 42; app uses customer 98124 | Different data volume / parameter sensitivity | Repeat with **same values and data types** |
+| App query takes 18 s on server, SSMS query 150 ms | Different execution plan or execution conditions | Compare SQL text, plans, parameters and SET options |
+| Server-side SQL duration ~180 ms; HTTP request ~10 s | Delay after, before, or outside the query | Measure connection-pool, network, fetch and serialization time |
+| High `ASYNC_NETWORK_IO` during large result streaming | Client is not consuming results fast enough *or* delivery path is slow | Count returned rows; inspect fetch pattern and network |
+| Different cached plan `set_options` bitmasks | Connections compiled under different settings | Examine plan differences; test identical context |
+| High lock waits in app session only | App transaction/isolation context differs | Inspect transaction lifespan and blocking |
+| Many timeout or canceled executions | Application abandons work before normal completion | Compare client timeout, Query Store aborts, and elapsed stages |
+
+**Remember:** `ASYNC_NETWORK_IO` does not by itself prove the network cable is defective. A client slowly reading one row at a time can create that wait even on a healthy network.
+
+## Before you run anything: platform and safety rules
+
+- **Read-only first:** Scripts 1–9 and 12–13 only collect evidence. The optional plan-forcing commands in Script 11 are commented out.
+- **Run inside the affected user database**, not `master`, unless an action specifically calls for instance-level access.
+- **Azure SQL Database:** Query Store and connection-context scripts are useful; `sys.dm_exec_requests` visibility and many instance-level DMVs differ from SQL Server/Managed Instance. Do not assume you can see other sessions in the same way.
+- **SQL Server on an Azure VM:** It is still the SQL Server engine, but you must also check Azure VM, disk, and network telemetry.
+- **Access control:** Performance DMVs and Query Store may need server/database performance-state privileges depending on platform/version/tier. Ask for least-privilege access rather than broad administrator credentials.
+- **Security:** Query text, literal parameters, user IDs, client addresses, and execution plans can contain personal or commercially sensitive data. Redact before placing diagnostics in tickets or your book.
+- **No quick-fix roulette:** Do not routinely restart SQL Server, clear the plan cache, disable parameter sniffing server-wide, or change `ARITHABORT` globally.
+
+---
+
+## Step 1 — Confirm what is actually slow
+
+Ask the application engineer for **one slow request's correlation ID**, its UTC timestamp, the exact database name, and which SQL operation it executed. Ask whether the HTTP timer includes waiting for a pooled connection, running SQL, reading the rows, formatting JSON, and calling external services. Those operations are not interchangeable.
+
+### Script 1 — Capture database, platform, and connection identity
+
+```sql
+/* CASE 003 / SCRIPT 01
+   PURPOSE: Capture the context of this diagnostic connection.
+   SAFETY: Read-only. Run in the affected database.
+   RUN FROM: SSMS; later, run the same query through the real
+             application connection (temporarily, with approval).
+   CAUTION: APP_NAME() and HOST_NAME() are client-supplied identifiers.
+*/
+SELECT
+    SYSUTCDATETIME() AS CaptureTimeUTC,
+    DB_NAME() AS DatabaseName,
+    @@SPID AS SessionId,
+    SERVERPROPERTY('ProductVersion') AS ProductVersion,
+    SERVERPROPERTY('EngineEdition') AS EngineEdition,
+    APP_NAME() AS ClientApplication,
+    HOST_NAME() AS ClientHost,
+    @@OPTIONS AS RuntimeSetOptionsBitmap;
+```
+
+**How to read it:** The same database name and product version do not prove identical execution context. We need the actual **connection** used by the application. A query run from a new SSMS connection reports **SSMS's** options, not the application's options.
+
+### What to request from the application team
+
+Capture these stages separately, preferably through APM or application logging:
+
+| Stage | What should be measured? | Example |
+|---|---|---:|
+| Pool / connection acquisition | Time to acquire or open a usable DB connection | 15 ms |
+| Command execution | Time until the command yields the first row/result, when the driver supports measuring it | 180 ms |
+| Row fetching | Time spent consuming all remaining rows | 8,300 ms |
+| Serialization | Time to transform objects into JSON or another payload | 1,200 ms |
+| Remaining HTTP work | Middleware, downstream calls, response delivery | 405 ms |
+| **End-to-end request** | **Total observed by application/APM** | **10,100 ms** |
+
+*These illustrative stage timings are designed to add up to 10.1 seconds. Actual instrumentation boundaries differ by driver and framework.*
+
+**Instructor's note:** If the application spends 8.3 seconds reading rows, a 180 ms SSMS demonstration has not reproduced the application workload. It's the difference between cooking dinner and simply smelling what's in the oven.
+
+## Step 2 — Capture the *exact* command the application sends
+
+This is where many investigations fail. Developers show us the query **they think** the application executes, not necessarily the query it sends on the wire. ORM frameworks and drivers can bind parameter types or generate SQL differently than expected.
+
+Write down: SQL text, stored-procedure or RPC name, parameter **values**, parameter **SQL types and lengths**, database, user/security context, transaction isolation, session options, and approximate returned-row count. Do not include customer-identifying values in exported evidence; use carefully approved representative test IDs.
+
+### Script 2 — Examine the current request (SQL Server and Managed Instance)
+
+```sql
+/* CASE 003 / SCRIPT 02
+   PURPOSE: Locate the affected request while it is running.
+   SAFETY: Read-only.
+   PREFERRED PLATFORMS: SQL Server on-prem, SQL Server on
+                        Azure VM, Azure SQL Managed Instance.
+   PERMISSIONS: May require server performance-state visibility.
+   NOTE: This is a point-in-time snapshot, not application history.
+   SECURITY: Statement text may contain sensitive literals.
+*/
+SELECT TOP (25)
+    r.session_id,
+    s.program_name,
+    s.host_name,
+    r.status,
+    r.command,
+    r.wait_type,
+    r.blocking_session_id,
+    r.cpu_time AS CpuMs,
+    r.total_elapsed_time AS ElapsedMs,
+    r.reads AS PhysicalReads,
+    r.logical_reads AS LogicalReads,
+    LEFT(t.text, 1000) AS BatchTextPreview
+FROM sys.dm_exec_requests AS r
+JOIN sys.dm_exec_sessions AS s
+    ON s.session_id = r.session_id
+OUTER APPLY sys.dm_exec_sql_text(r.sql_handle) AS t
+WHERE s.is_user_process = 1
+  AND r.session_id <> @@SPID
+ORDER BY r.total_elapsed_time DESC;
+```
+
+**What to look for:** If the app request is active and accumulating CPU or waiting on locks, SQL-side investigation is warranted. If it finishes quickly yet the API keeps running, investigate time spent outside completed SQL calls. The `BatchTextPreview` may not be the single statement within a multi-statement batch; use request offsets or targeted telemetry if necessary.
+
+**Azure SQL Database note:** Instance-wide visibility through `sys.dm_exec_requests` is not the same as on SQL Server/Managed Instance. Prefer application instrumentation, Query Store, and supported database-scoped views. Check permissions and current platform behavior before relying on session-wide capture.
+
+**Alternative capture:** For a short, narrowly scoped incident, an approved Extended Events session can collect `rpc_completed` or `sql_batch_completed` for the affected app/database, with duration, CPU and reads. Have the DBA select the smallest event scope and limited duration; avoid capturing unrestricted SQL text or sensitive parameter values. This chapter deliberately does not provide a blanket “enable tracing for everything” command.
+
+## Step 3 — Compare connection SET options, not merely SQL text
+
+Let's say the developer copies the exact SELECT and passes the correct parameter. SSMS is still fast. Could two connections compile different plans? Yes.
+
+SET options can influence compilation, plan reuse, and some query semantics. `ARITHABORT` differences are a common historical example, but **different ARITHABORT values do not automatically prove that ARITHABORT is the root cause**. The important evidence is which plan each context selected and why.
+
+### Script 3 — Read SET options in the **same application connection**
+
+```sql
+/* CASE 003 / SCRIPT 03
+   PURPOSE: Inspect options for the current connection.
+   SAFETY: Read-only.
+   RUN TWICE: (1) through the affected application connection
+              (2) in SSMS, for comparison.
+   NOTE: A new connection may not reproduce the pooled one.
+*/
+SELECT
+    @@SPID AS SessionId,
+    @@OPTIONS AS OptionsBitmap,
+    CASE WHEN (@@OPTIONS & 64) = 64
+         THEN 'ON' ELSE 'OFF' END AS ARITHABORT;
+
+DBCC USEROPTIONS WITH NO_INFOMSGS;
+```
+
+**How to read it:** `DBCC USEROPTIONS` returns readable settings such as `arithabort`, `ansi_warnings`, `quoted_identifier`, and the transaction isolation level. Compare those settings **from the app connection** and **from SSMS**. An identical result is useful evidence; a difference is a lead for plan comparison, not proof of a fix.
+
+### Script 4 — See whether cached plans compiled with different options
+
+```sql
+/* CASE 003 / SCRIPT 04
+   PURPOSE: Inspect compile-time SET-option bitmap of cached
+            plans matching a distinctive SQL text fragment.
+   SAFETY: Read-only; scans cached query metadata.
+   NOTE: Plan cache is temporary and may omit the affected SQL.
+   REPLACE: @SqlFragment with a distinctive, non-sensitive
+            piece of the affected query.
+*/
+DECLARE @SqlFragment nvarchar(200) = N'%dbo.Orders%';
+
+SELECT TOP (30)
+    qs.query_hash,
+    qs.execution_count,
+    cp.objtype AS CacheObjectType,
+    CONVERT(int, pa.value) AS CompileSetOptions,
+    CASE WHEN (CONVERT(int, pa.value) & 4096) = 4096
+         THEN 'ON' ELSE 'OFF' END AS CompiledArithAbortBit,
+    qs.plan_handle,
+    LEFT(t.text, 350) AS SqlPreview
+FROM sys.dm_exec_query_stats AS qs
+JOIN sys.dm_exec_cached_plans AS cp
+    ON cp.plan_handle = qs.plan_handle
+CROSS APPLY sys.dm_exec_sql_text(qs.sql_handle) AS t
+CROSS APPLY sys.dm_exec_plan_attributes(qs.plan_handle) AS pa
+WHERE pa.attribute = 'set_options'
+  AND t.text LIKE @SqlFragment
+ORDER BY qs.execution_count DESC;
+```
+
+**How to read it:** Two entries can have similar SQL text or the same query hash but different `CompileSetOptions` values. That can produce separate cache entries and different plans. The plan attribute bit `4096` represents the compile-time `ARITH_ABORT` flag; it is **not the same bitmap** as the session `@@OPTIONS` bit 64. Do not compare those integers as though they were identical definitions.
+
+**A senior DBA's advice:** Never recommend “SET ARITHABORT ON for everybody” just to make the incident disappear in a test. Correct the underlying plan-quality or parameterization problem and test any session-setting change for query semantics, indexed views/computed columns, workload behavior, and plan reuse.
+
+## Step 4 — Use Query Store to compare server-side history
+
+If the application times out but SSMS seems fast, Query Store can help answer an important question: *was SQL actually spending more time executing, or did the client consume the data slowly?* Query Store is especially useful because its per-plan data persists beyond a fleeting request snapshot, subject to collection policy and retention.
+
+### Script 5 — Check Query Store status
+
+```sql
+/* CASE 003 / SCRIPT 05
+   PURPOSE: Confirm Query Store has useful data.
+   SAFETY: Read-only. Execute in affected user database.
+*/
+SELECT
+    actual_state_desc,
+    desired_state_desc,
+    query_capture_mode_desc,
+    wait_stats_capture_mode_desc,
+    current_storage_size_mb,
+    max_storage_size_mb,
+    readonly_reason
+FROM sys.database_query_store_options;
+```
+
+If Query Store is `OFF` or `READ_ONLY`, missing recent evidence is not proof the query never ran. Do not reset or clear Query Store during an incident.
+
+### Script 6 — Find the statement and its Query Store ID
+
+```sql
+/* CASE 003 / SCRIPT 06
+   PURPOSE: Identify the statement captured by Query Store.
+   SAFETY: Read-only.
+   ACTION: Replace @SearchText with recognizable SQL text.
+   CAUTION: One endpoint can run multiple database statements.
+*/
+DECLARE @SearchText nvarchar(200) = N'%dbo.Orders%';
+
+SELECT TOP (25)
+    q.query_id,
+    q.query_hash,
+    q.object_id,
+    LEFT(qt.query_sql_text, 1200) AS SqlTextPreview
+FROM sys.query_store_query AS q
+JOIN sys.query_store_query_text AS qt
+    ON qt.query_text_id = q.query_text_id
+WHERE qt.query_sql_text LIKE @SearchText
+ORDER BY q.query_id DESC;
+```
+
+**How to read it:** A Query Store `query_id` belongs to a statement and can have multiple plans. Some differences in context or parameterization can produce different query IDs. Match the correct candidate using the complete statement, time period, plan, and affected endpoint—not a table-name match alone.
+
+### Script 7 — Compare successful and aborted executions by plan
+
+```sql
+/* CASE 003 / SCRIPT 07
+   PURPOSE: Compare duration, CPU and logical reads by plan.
+   SAFETY: Read-only.
+   REPLACE: @QueryId with the ID from Script 06.
+   TIME WINDOW: Last 24 hours (adjust to your incident).
+   UNITS: Query Store duration and CPU are microseconds;
+          divide by 1000 for milliseconds.
+   DETAIL: execution_type 0 = regular, 3 = client-aborted,
+           4 = exception-aborted.
+*/
+DECLARE @QueryId bigint = 1832;  -- EXAMPLE ONLY
+
+SELECT
+    p.plan_id,
+    rs.execution_type_desc,
+    SUM(rs.count_executions) AS Executions,
+    CAST(
+        SUM(rs.avg_duration * rs.count_executions) /
+        NULLIF(SUM(rs.count_executions), 0) / 1000.0
+        AS decimal(18,1)
+    ) AS WeightedAvgDurationMs,
+    CAST(
+        SUM(rs.avg_cpu_time * rs.count_executions) /
+        NULLIF(SUM(rs.count_executions), 0) / 1000.0
+        AS decimal(18,1)
+    ) AS WeightedAvgCpuMs,
+    CAST(
+        SUM(rs.avg_logical_io_reads * rs.count_executions) /
+        NULLIF(SUM(rs.count_executions), 0)
+        AS decimal(18,1)
+    ) AS WeightedAvgLogicalReads
+FROM sys.query_store_plan AS p
+JOIN sys.query_store_runtime_stats AS rs
+    ON rs.plan_id = p.plan_id
+JOIN sys.query_store_runtime_stats_interval AS i
+    ON i.runtime_stats_interval_id = rs.runtime_stats_interval_id
+WHERE p.query_id = @QueryId
+  AND i.start_time >= DATEADD(HOUR, -24, SYSUTCDATETIME())
+GROUP BY p.plan_id, rs.execution_type_desc
+ORDER BY p.plan_id, rs.execution_type_desc;
+```
+
+**Interpretation example:**
+
+| Evidence | App-associated plan | SSMS-associated plan |
+|---|---:|---:|
+| Successful executions (example) | 420 | 18 |
+| Average SQL duration | 11,600 ms | 145 ms |
+| Average logical reads | 97,000 | 430 |
+| Aborted executions | 58 | 0 |
+
+*Illustrative training figures. You must independently establish which plan was used by each client; Query Store does not label a plan “the app plan” merely because it was slow.*
+
+If SQL duration is high for the affected query, focus on server execution, waits, plans, and parameter sensitivity. If SQL duration is low but the HTTP request is slow, focus on the application's timeline; network and result consumption can still contribute to server duration in certain situations.
+
+### Script 8 — Inspect Query Store wait categories for the query
+
+```sql
+/* CASE 003 / SCRIPT 08
+   PURPOSE: Find wait categories collected for one query.
+   SAFETY: Read-only.
+   PREREQUISITE: Query Store wait capture must be enabled.
+   NOTE: Categories summarize wait families; use requests,
+         Extended Events, and telemetry for finer detail.
+*/
+DECLARE @QueryId bigint = 1832;  -- EXAMPLE ONLY
+
+SELECT TOP (15)
+    p.plan_id,
+    ws.wait_category_desc,
+    SUM(ws.total_query_wait_time_ms) AS TotalWaitMs
+FROM sys.query_store_plan AS p
+JOIN sys.query_store_wait_stats AS ws
+    ON ws.plan_id = p.plan_id
+JOIN sys.query_store_runtime_stats_interval AS i
+    ON i.runtime_stats_interval_id = ws.runtime_stats_interval_id
+WHERE p.query_id = @QueryId
+  AND ws.execution_type = 0
+  AND i.start_time >= DATEADD(HOUR, -24, SYSUTCDATETIME())
+GROUP BY p.plan_id, ws.wait_category_desc
+ORDER BY TotalWaitMs DESC;
+```
+
+**Interpretation:** A lock wait suggests blocking or transaction differences. A network-related wait category invites inspection of row delivery and consumption. CPU-oriented results prompt plan/row-estimate analysis. Wait time is not automatically the root cause and should be correlated with actual requests.
+
+## Step 5 — Reproduce the *same* request in a safe test environment
+
+A proper comparison uses the **same SQL text or RPC**, the **same parameter values**, the **same SQL parameter metadata**, and—when investigating plan differences—the same SET options, database, compatibility level, and representative data distribution. A different security context or transaction can matter too.
+
+### Why a copied SSMS query can be misleading
+
+Consider an order-history query. The app submits `@CustomerId = 98124`, a customer with 150,000 orders. The engineer tests SSMS with `@CustomerId = 42`, a customer with 14 orders. They may be testing different costs, different output sizes, and different plan behavior. The test has taught us almost nothing about the slow request.
+
+### Script 9 — Reproduce the exact parameterized call in a staging clone
+
+```sql
+/* CASE 003 / SCRIPT 09
+   PURPOSE: Demonstrate controlled, parameterized replay.
+   RUN ON: Approved staging/test database with representative data.
+   SAFETY: SELECT-only example, but large reads can be expensive;
+           do not replay high-volume production statements casually.
+   ASSUMED DEMO SCHEMA:
+     dbo.Orders(OrderID, CustomerID, OrderDate, TotalAmount)
+   CRITICAL: Match the real application's SQL parameter *types*.
+             The following values/types are EXAMPLES ONLY.
+*/
+SET STATISTICS IO ON;
+SET STATISTICS TIME ON;
+
+EXEC sys.sp_executesql
+    @stmt = N'
+      SELECT TOP (@PageSize)
+          o.OrderID, o.OrderDate, o.TotalAmount
+      FROM dbo.Orders AS o
+      WHERE o.CustomerID = @CustomerID
+        AND o.OrderDate >= @StartDate
+      ORDER BY o.OrderDate DESC, o.OrderID DESC;',
+    @params = N'
+      @CustomerID int,
+      @StartDate datetime2(0),
+      @PageSize int',
+    @CustomerID = 98124,
+    @StartDate = '2026-01-01T00:00:00',
+    @PageSize = 50;
+
+SET STATISTICS TIME OFF;
+SET STATISTICS IO OFF;
+```
+
+**How to read it:** The SSMS **Messages** tab reports CPU, elapsed time, and logical/physical I/O information for the query execution. Inspect an actual execution plan in the representative test environment, then repeat with a small customer and a high-volume customer. Never assume `TOP 50` proves the original application request—which may have returned all rows—would be fast.
+
+**Important nuance:** A SQL Server query can complete its data processing quickly while the API still takes much longer to finish. `SET STATISTICS TIME` in SSMS is useful, but not an end-to-end application benchmark. If the server has to wait for a slow client to receive its results, server-observed duration can also increase.
+
+## Step 6 — Is the client fetching too many rows?
+
+Imagine the developer says, “Our endpoint asks for every order since 2016, then filters it in C# to show the most recent 50.” That is not a database-engine disaster. It is an application/data-access design issue that becomes painful as the data grows.
+
+### Watch for `ASYNC_NETWORK_IO`
+
+SQL Server may report `ASYNC_NETWORK_IO` when it has rows ready to send but the client is not consuming them fast enough. Possible explanations include too many rows, slow client-side processing, an overloaded application host, or genuine network latency. Investigate **all four** before declaring a network outage.
+
+### Script 10 — Review row counts and a bounded query pattern
+
+```sql
+/* CASE 003 / SCRIPT 10
+   PURPOSE: Demonstrate how to return only the rows needed.
+   RUN ON: Approved staging/test environment first.
+   ASSUMED DEMO SCHEMA: dbo.Orders.
+   NOTE: A parameterized @PageSize must be validated by the app.
+*/
+DECLARE @CustomerID int = 98124;
+DECLARE @PageSize int = 50;
+
+/* Count first only when it is operationally safe; on very large
+   tables an exact COUNT can itself require substantial work. */
+SELECT COUNT_BIG(*) AS RowsForCustomer
+FROM dbo.Orders
+WHERE CustomerID = @CustomerID;
+
+/* Return a bounded, deliberately selected result set. */
+SELECT TOP (@PageSize)
+    OrderID,
+    OrderDate,
+    TotalAmount
+FROM dbo.Orders
+WHERE CustomerID = @CustomerID
+ORDER BY OrderDate DESC, OrderID DESC;
+```
+
+**What's the permanent fix?** Apply filtering and a validated page size at the database query, select only fields the endpoint needs, and avoid expensive per-row remote calls while streaming. For deep pagination, consider keyset pagination with a stable ordering and an appropriate, benchmarked index rather than repeatedly skipping huge numbers of rows.
+
+**Potential index (not a universal instruction):** `CustomerID, OrderDate DESC, OrderID DESC` may be a useful leading key pattern for this specific illustrative query. Confirm existing keys, plan, write overhead, storage cost, and real workload before creating anything.
+
+## Step 7 — Could SQL parameter types be different?
+
+A classic hidden difference: SSMS declares `@CustomerCode varchar(24)` because the database column is `varchar(24)`, while an ORM sends `@CustomerCode nvarchar(4000)`.
+
+Depending on data types, collation and expression context, SQL Server can introduce an implicit conversion that changes index usage or cardinality estimation. The mismatch is not always slow; inspect the actual plan for `CONVERT_IMPLICIT`, scan behavior, estimates and warnings.
+
+### Script 11 — Show the intended typed parameter call
+
+```sql
+/* CASE 003 / SCRIPT 11
+   PURPOSE: Illustrate explicit matching of parameter metadata.
+   RUN ON: Staging/test; fictitious Customers table.
+   ASSUMED COLUMN: dbo.Customers.CustomerCode varchar(24).
+   ACTION: Compare this with the *actual* driver binding.
+*/
+EXEC sys.sp_executesql
+    @stmt = N'
+      SELECT CustomerID, CustomerCode
+      FROM dbo.Customers
+      WHERE CustomerCode = @CustomerCode;',
+    @params = N'@CustomerCode varchar(24)',
+    @CustomerCode = 'CUST-001234';
+
+/* Avoid assuming a generic ORM nvarchar parameter behaves
+   identically. Do not alter an application's parameter binding
+   until you verify column types and business requirements. */
+```
+
+**Lesson:** Parameterization helps performance and security when done properly. It must still respect the target column type, length, and intended semantics. Use strongly typed driver parameters; don't concatenate user input into SQL just to avoid an execution-plan issue.
+
+## Step 8 — Choose the right fix: a decision table
+
+| Confirmed root cause | Safe initial mitigation | Lasting resolution |
+|---|---|---|
+| Different parameter values / sensitive plan | Limit or route pathological requests if authorized; consider a proven plan mitigation | Validate parameter-sensitive plan strategy, statistics, indexing and query design |
+| Different SET options and different compiled plans | Reproduce in a controlled session matching the app | Standardize intentional connection settings after testing; fix underlying unstable query |
+| Large result and slow client fetch | Restrict requested page size or temporarily disable unbounded export | Push filtering/pagination to SQL, optimize materialization and streaming |
+| Incorrect parameter SQL type | Correct one endpoint's binding after tests | Use explicit, matching driver parameter types and lengths |
+| Network or application-host constraints | Reduce payload and route through healthy capacity where authorized | Fix packet loss, connection path, host saturation, or proxy configuration |
+| Connection pool starvation | Reduce runaway concurrency or mitigate an affected worker pool | Fix connection lifetime, transactions, pool sizing and burst behavior |
+| Server-side waits or poor plan | Address the measured wait or regression | Tune the responsible query, schema, or workload; verify under realistic load |
+| Timeout occurs before any SQL execution | Confirm queue/pool and client timer boundaries | Fix application scheduling/connection management; don't tune a SQL query that never ran |
+
+### Optional emergency plan mitigation — **disabled on purpose**
+
+If Query Store proves that a different plan is responsible, and you have a **known-good plan tested with representative parameters**, a temporary forcing decision may be appropriate. This is **not** the default treatment for “fast in SSMS, slow in app,” and the plan can fail to force or harm another parameter class.
+
+```sql
+/* CASE 003 / OPTIONAL CHANGE (DO NOT EXECUTE AS-IS)
+   PURPOSE: Show an approved, reversible plan forcing process.
+   WARNING: Database behavior change. Confirm query_id, plan_id,
+            user impact, approval, monitoring and rollback trigger.
+*/
+/*
+EXEC sys.sp_query_store_force_plan
+     @query_id = 1832,
+     @plan_id  = 701;
+
+-- Explicit reversal, after checking the current forced-plan state:
+EXEC sys.sp_query_store_unforce_plan
+     @query_id = 1832,
+     @plan_id  = 701;
+*/
+```
+
+**DBA field note:** If you cannot explain why one plan performs better for the **real** parameter distribution, forcing that plan just because it looks good in SSMS can exchange today's incident for tomorrow's incident.
+
+## Step 9 — Verify the result end to end
+
+In our illustrative incident, the team discovers two problems:
+
+1. The application selected a customer with far more history than the developer's SSMS test. Its unbounded query fetched a very large result set.
+2. The application performed a costly object transformation **during row fetching**, dramatically increasing the time SQL Server spent waiting for the client to consume data.
+
+The fix is to request only the 50 orders the page needs and to avoid slow per-row processing during database streaming. The team also aligns application parameter metadata with the schema. The evidence does **not** establish a bad network or justify an instance restart.
+
+### Example before-and-after evidence
+
+| Metric | Before | After | Validation |
+|---|---:|---:|---|
+| HTTP p95 for affected endpoint | 10.1 s | 0.46 s | APM, same payload/traffic profile |
+| Server-side query duration | 0.18–0.65 s | 0.15–0.24 s | Query Store / trace, comparable samples |
+| Rows sent to app | 150,000 | 50 | App logs / response contract |
+| App fetch + transformation | 9.5 s | 0.12 s | Application stage timers |
+| Timeout rate | 12% | 0% | APM / load test |
+| Returned order correctness | Original needed page | Same 50 orders | Ordered result comparison |
+
+*Fictional training measurements. The server-side duration ranges reflect different executions; they are not claimed as a controlled benchmark.*
+
+### Script 12 — Verify query performance over the recent window
+
+```sql
+/* CASE 003 / SCRIPT 12
+   PURPOSE: Compare recent query duration and reads by plan.
+   SAFETY: Read-only.
+   REPLACE: @QueryId with the affected Query Store query ID.
+   IMPORTANT: Also validate app p95 and actual result payload.
+*/
+DECLARE @QueryId bigint = 1832;  -- EXAMPLE ONLY
+
+SELECT
+    p.plan_id,
+    SUM(rs.count_executions) AS CompletedExecutions,
+    CAST(
+      SUM(rs.avg_duration * rs.count_executions) /
+      NULLIF(SUM(rs.count_executions), 0) / 1000.0
+      AS decimal(18,1)
+    ) AS AvgDurationMs,
+    CAST(
+      SUM(rs.avg_logical_io_reads * rs.count_executions) /
+      NULLIF(SUM(rs.count_executions), 0)
+      AS decimal(18,1)
+    ) AS AvgLogicalReads
+FROM sys.query_store_plan AS p
+JOIN sys.query_store_runtime_stats AS rs
+    ON rs.plan_id = p.plan_id
+JOIN sys.query_store_runtime_stats_interval AS i
+    ON i.runtime_stats_interval_id = rs.runtime_stats_interval_id
+WHERE p.query_id = @QueryId
+  AND rs.execution_type = 0
+  AND i.start_time >= DATEADD(HOUR, -1, SYSUTCDATETIME())
+GROUP BY p.plan_id
+ORDER BY p.plan_id;
+```
+
+**How to read it:** Compare with the **same query, parameter distribution, concurrency, and service workload** before the fix. A 20% SQL speedup means little if the application is still spending 15 seconds in serialization. Conversely, a dramatic reduction in returned rows is not a valid “fix” if the endpoint's contract requires all rows; agree on correct functionality first.
+
+## DBA closure checklist
+
+- [ ] Identified the exact endpoint and collected its correlation ID and UTC time window.
+- [ ] Confirmed the exact SQL text/RPC and parameter **values, types, lengths**, and database.
+- [ ] Compared real application session options with SSMS session options.
+- [ ] Determined whether SQL server duration or application/network/row fetch time dominates.
+- [ ] Investigated Query Store plans, historical duration, aborts and query-level waits.
+- [ ] Checked actual plan warnings, estimates, returned rows and parameter sensitivity when warranted.
+- [ ] Chosen a mitigation with explicit approval, expected side effects and rollback condition.
+- [ ] Applied a permanent correction that preserves required results and security.
+- [ ] Validated p95 end-to-end latency **and** SQL execution metrics under representative concurrency.
+- [ ] Validated normal and outlier customers and both read/write regression scenarios.
+- [ ] Confirmed timeouts, error rates, and resource waits returned to baseline.
+- [ ] Assigned an owner and a monitoring threshold for recurrence.
+
+## Final instructor's takeaway
+
+The next time somebody says, “It's fast in SSMS, so SQL Server cannot be the problem,” smile and ask:
+
+> “Did you run **the same query**, with **the same parameters and SQL types**, under **the same connection settings**, from **the same network path**, and consume **the same number of rows**?”
+
+If the answer is no, you are comparing two different experiments. The job of a DBA isn't to win the argument between “database problem” and “application problem.” It's to prove where the time went and make a safe, measurable correction.
+
+**Find it → Measure it → Reproduce it → Explain it → Fix it → Verify it.**
+
+---
+
+*Production notice: scripts are training examples and were not executed against a live SQL Server. Confirm schema, permissions, feature availability, workload impact, privacy requirements and change control before using them in a real environment.*
+
+
+---
+
+
+
 <a id="case-005"></a>
 ### Case 005 — Performance Collapses Immediately After Deployment
 
