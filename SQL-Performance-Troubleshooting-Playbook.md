@@ -7798,6 +7798,1016 @@ This is a training manuscript with illustrative schema names, data, plans, and p
 4. **Mitigate safely.** Pause an approved runaway batch or throttle identified hot requests rather than restart the SQL service. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
 5. **Apply lasting correction.** Reduce repeated scans, improve predicates/joins, update targeted statistics or address plan regression. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
 6. **Verify and close.** Compare sustained CPU, total worker time, throughput and p95 response under comparable load. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+---
+# Case 011 — SQL Server CPU Stays Near 100 Percent
+
+
+---
+
+## The case at a glance
+
+**Observed symptom:** SQL Server CPU remains between 95% and 100% for a sustained period, while users report timeouts and slow requests.  
+**First evidence:** OS/VM versus SQL-process CPU, active request CPU, cached-query statistics, Query Store runtime history, scheduler runnable queues, application p95 latency.  
+**DBA mission:** Prove who is using CPU, why demand has increased, whether SQL Server has reached its CPU capacity, and whether optimizing the workload or increasing capacity is the correct remedy.
+
+> **Golden rule:** High CPU is evidence of pressure, not a root-cause diagnosis. Find the workload and the mechanism before changing the server.
+
+### Our six-stage investigation
+
+1. **Confirm and scope** — When did CPU rise, who is affected, and what changed?
+2. **Collect evidence** — Compare SQL-process CPU, host CPU, current workers, historical queries, and Query Store intervals.
+3. **Isolate the cause** — Determine whether it is expensive execution, excessive frequency, compile storms, changed plans, or non-SQL/virtualization contention.
+4. **Mitigate safely** — Contain a proven runaway workload under authorization; preserve evidence; avoid uncontrolled restart/cache clearing.
+5. **Correct permanently** — Remove the measured source of work: inefficient predicates, repeated scans, excess calls, stale estimates, plan regression, or resource misconfiguration.
+6. **Verify and close** — Repeat at comparable workload; measure CPU, throughput, query worker time, logical reads, application p95, and regression risk.
+
+---
+
+## 1. The 9:07 AM phone call: “SQL Server is stuck at 100%!”
+
+Picture a busy Monday morning. A retail company's order-processing platform has just entered its daily rush. The application team has deployed no known changes overnight. Orders are arriving, the customer-care dashboard is live, and the first coffee of the day is still warm.
+
+At 9:07 AM, the on-call engineer calls:
+
+> **Support:** “Every screen is crawling. CPU is 99%. Can you restart SQL Server?”
+>
+> **DBA:** “We can discuss recovery options—but first tell me when it started and which process owns that CPU.”
+>
+> **Support:** “The graph went vertical at 8:56 AM. Web traffic is up, but not enough to explain this.”
+
+That's a much better starting point than restarting the instance. A restart may temporarily clear a bad cached plan, but it also clears useful evidence and can trigger a burst of compilations and cold reads when traffic returns.
+
+Suppose this is our *fictional* incident:
+
+| Indicator | Normal morning | During incident |
+|---|---:|---:|
+| Host CPU | 35–50% | 98% |
+| SQL Server process CPU | 30–45% | 94–97% |
+| Orders completed/minute | 1,150 | 730 |
+| Order API p95 latency | 250 ms | 9.6 sec |
+| Application timeouts | 0.1% | 11.8% |
+| Deployments in past hour | None reported | Needs confirmation |
+
+The most interesting row may be the throughput: **CPU is nearly doubled, but fewer orders finish.** The server is busy; the business is not getting more useful work done.
+
+Our job is to discover which SQL statements consume the CPU and what made them expensive.
+
+### Instructor's field note
+
+A healthy busy server may use 80–90% CPU for a predictable batch and still meet every service-level objective. The *incident* is sustained CPU pressure **plus** degraded throughput or latency, not a magical threshold by itself.
+
+---
+
+## 2. Basic discussion: where SQL Server CPU time goes
+
+Think of a warehouse. Workers can spend time moving orders efficiently, or they can spend hours walking through every aisle to find one item. Adding workers to the second situation may make the aisles more crowded; correcting the picking route may solve the problem.
+
+SQL Server's optimizer chooses an execution plan that determines how a query locates, joins, sorts, and aggregates rows. CPU is used when the engine performs that work. Common causes of abnormal CPU consumption include:
+
+- **Too many logical reads:** repeated table/index scans or poor access patterns.
+- **Too many executions:** a cheap query executed hundreds of thousands of times.
+- **Expensive operators:** sorts, hashes, repeated nested loops, scalar calculations, and row-by-row processing.
+- **Plan regression:** a newly compiled plan processes far more rows than a previous plan.
+- **Compile/recompile storms:** SQL Server spends significant time optimizing SQL instead of reusing viable plans.
+- **Parallelism/concurrency pressure:** many workers compete for CPU, sometimes aggravated by an inefficient plan.
+- **External CPU pressure:** antivirus, monitoring agents, other processes, or hypervisor contention may affect performance even when SQL queries aren't the primary CPU consumer.
+
+**CPU time versus elapsed time:** CPU time measures worker processing effort, while elapsed time includes waiting. With parallel plans, cumulative worker CPU can exceed wall-clock elapsed time. A single long-running request can use a great deal of CPU—but a high-frequency 5 ms query can be the largest CPU consumer across the instance.
+
+### Important units
+
+| Source | Relevant columns | Interpretation |
+|---|---|---|
+| `sys.dm_exec_requests` | `cpu_time`, `total_elapsed_time` | Milliseconds for the active request |
+| `sys.dm_exec_query_stats` | `total_worker_time`, `total_elapsed_time` | Microseconds accumulated by completed executions in cached plans |
+| `sys.query_store_runtime_stats` | `avg_cpu_time`, `avg_duration` | Microseconds averaged within Query Store intervals |
+| `sys.dm_os_schedulers` | `runnable_tasks_count` | Point-in-time tasks queued to obtain CPU time |
+| Azure SQL `sys.dm_db_resource_stats` | `avg_cpu_percent` | Percentage of the database service objective's CPU limit, not host-wide CPU |
+
+**Never compare these values without converting units and understanding their scope.**
+
+---
+
+## 3. Before you begin: permissions and production safety
+
+Our diagnostic queries are deliberately **read-only** unless clearly labeled otherwise. Read-only doesn't always mean zero impact: scanning a large DMV, requesting an XML plan, or repeating a heavy business query during an outage still consumes resources. Run a small number of targeted samples.
+
+- SQL Server 2022/2025 server-level performance DMVs commonly require `VIEW SERVER PERFORMANCE STATE` (or an appropriately privileged principal).
+- SQL Server 2019 and earlier and Azure SQL Managed Instance often use `VIEW SERVER STATE` for the same DMVs.
+- Azure SQL Database exposes **database-scoped visibility**, with permissions that depend on the service objective and roles. It is not a full host-wide view.
+- Query Store views may require `VIEW DATABASE PERFORMANCE STATE` on newer SQL Server versions; Azure permissions depend on configuration.
+- OS process attribution needs Windows/Linux/VM/host telemetry or Azure monitoring. T-SQL alone does not reliably identify every competing host process.
+
+Use only the code labeled for your platform. In particular, Azure SQL Database is **not** an Azure VM, and `sys.server_resource_stats` is for **Azure SQL Managed Instance**, not Azure SQL Database.
+
+### SQL Script 01 — Confirm the environment and timestamp
+
+```sql
+/*
+CASE 011 / SCRIPT 01 — ENVIRONMENT CHECK
+PURPOSE: Record the target, UTC time, product edition,
+         and engine edition before gathering evidence.
+SAFETY: READ ONLY. Run on ALL supported platforms.
+*/
+SELECT
+    SYSUTCDATETIME() AS CaptureTimeUTC,
+    DB_NAME() AS CurrentDatabase,
+    CONVERT(nvarchar(128), SERVERPROPERTY('ProductVersion')) AS ProductVersion,
+    CONVERT(nvarchar(128), SERVERPROPERTY('Edition')) AS Edition,
+    SERVERPROPERTY('EngineEdition') AS EngineEdition;
+```
+
+**Read the result:** Capture the UTC time in your incident notes. `EngineEdition = 5` denotes Azure SQL Database; `8` denotes Managed Instance. An Azure VM generally reports normal SQL Server engine metadata—use infrastructure records to identify hosting.
+
+**If this fails:** Verify connection/database selection and permissions before continuing. Do not change settings merely to run a monitoring query.
+
+---
+
+## 4. Step 1 — Confirm that SQL Server owns the high CPU
+
+The dashboard says 99%—but 99% of **what**? The Windows server? A container? The SQL process? An Azure SQL service-tier limit? These are different measurements.
+
+On on-premises SQL Server or an Azure VM, inspect OS/VM telemetry at the same moment:
+
+- Overall CPU usage and per-core trends.
+- `sqlservr.exe` (Windows) or `sqlservr` (Linux) CPU share versus other processes.
+- CPU ready/steal time in the virtualization layer where available.
+- The frequency of SQL requests, current concurrency, and business throughput.
+
+**Example:** Host CPU is 99%, but `sqlservr.exe` is at 28% while a backup encryption or security process consumes the majority. Tuning an index will not fix that.
+
+Conversely, if the SQL process accounts for nearly all the pressure, move immediately to expensive requests and cached or historical query evidence.
+
+### SQL Script 02 — See active requests using CPU *now*
+
+```sql
+/*
+CASE 011 / SCRIPT 02 — ACTIVE REQUESTS
+PURPOSE: See currently executing user requests and their
+         CPU time, elapsed time, logical reads and waits.
+SAFETY: READ ONLY. Requires suitable DMV permissions.
+NOTE: On Azure SQL Database, only permitted database
+      sessions are visible; instance-wide visibility varies.
+*/
+SELECT TOP (25)
+    r.session_id,
+    DB_NAME(r.database_id) AS DatabaseName,
+    s.program_name,
+    r.status,
+    r.cpu_time AS CPU_MS,
+    r.total_elapsed_time AS Elapsed_MS,
+    r.logical_reads,
+    r.reads AS PhysicalReads,
+    r.wait_type,
+    r.blocking_session_id,
+    r.query_hash,
+    LEFT(t.text, 600) AS SQLBatchSample
+FROM sys.dm_exec_requests AS r
+JOIN sys.dm_exec_sessions AS s
+    ON s.session_id = r.session_id
+OUTER APPLY sys.dm_exec_sql_text(r.sql_handle) AS t
+WHERE s.is_user_process = 1
+  AND r.session_id <> @@SPID
+ORDER BY r.cpu_time DESC;
+```
+
+**What to look for:** Does one live request have very high CPU? Do dozens of sessions from the same `program_name` each consume CPU? Is CPU large while elapsed time is also large? Is the current wait `SOS_SCHEDULER_YIELD`, suggesting that workers are yielding CPU and competing for scheduler time?
+
+**Important limitation:** `cpu_time` here is accumulated during the currently active request. It is not a CPU *percentage*, and a single snapshot cannot calculate what percentage of an entire host is consumed. A fast query that completed just before the snapshot will not appear here.
+
+### Example output (fictional)
+
+| Session | Application | CPU ms | Elapsed ms | Logical reads |
+|---:|---|---:|---:|---:|
+| 82 | OrderAPI | 42,000 | 49,000 | 2,180,000 |
+| 96 | OrderAPI | 36,000 | 43,500 | 1,870,000 |
+| 104 | Dashboard | 500 | 7,400 | 9,000 |
+
+Two active OrderAPI requests are doing a very large amount of work. The Dashboard request is slow but has spent relatively little time on CPU; it may be a victim of the general pressure, not the principal cause.
+
+**Next action:** Search for the high-CPU statement or its `query_hash` in cached-plan and Query Store history.
+
+---
+
+## 5. Step 2 — Rank cached SQL statements by total CPU
+
+A useful distinction:
+
+- **A single expensive execution:** one report consumes 30 seconds of CPU.
+- **An inexpensive but overused execution:** one lookup consumes 4 ms of CPU, but it runs 200,000 times every 10 minutes.
+
+Both can saturate CPU. We therefore examine **total CPU**, **average CPU**, **execution count**, and **logical reads** together.
+
+### SQL Script 03 — Top cached statements by cumulative CPU
+
+```sql
+/*
+CASE 011 / SCRIPT 03 — TOP CACHED CPU STATEMENTS
+PURPOSE: Find expensive completed statements from the
+         currently cached execution plans.
+SAFETY: READ ONLY.
+UNITS: sys.dm_exec_query_stats worker time is in
+       MICROSECONDS; / 1000 converts to milliseconds.
+CAUTION: Values are cumulative since plan compilation,
+         not necessarily limited to this incident.
+*/
+SELECT TOP (20)
+    qs.query_hash,
+    qs.plan_handle,
+    qs.execution_count,
+    CONVERT(decimal(18,1),
+        qs.total_worker_time / 1000.0) AS TotalCPU_MS,
+    CONVERT(decimal(18,2),
+        qs.total_worker_time / 1000.0 /
+        NULLIF(qs.execution_count, 0)) AS AvgCPU_MS,
+    CONVERT(decimal(18,0),
+        qs.total_logical_reads * 1.0 /
+        NULLIF(qs.execution_count, 0)) AS AvgLogicalReads,
+    qs.creation_time,
+    qs.last_execution_time,
+    LEFT(st.text, 800) AS SQLBatchSample
+FROM sys.dm_exec_query_stats AS qs
+OUTER APPLY sys.dm_exec_sql_text(qs.sql_handle) AS st
+ORDER BY qs.total_worker_time DESC;
+```
+
+### How to read the output
+
+Suppose one statement shows:
+
+| Executions | Total CPU ms | Avg CPU ms | Avg logical reads |
+|---:|---:|---:|---:|
+| 180,000 | 720,000 | 4 | 1,900 |
+
+It looks cheap at **4 ms per execution**. But repeated 180,000 times, it has consumed **720 seconds of accumulated worker CPU**. Several CPU cores could be busy servicing this call pattern.
+
+Another query might have only 6 executions but average 20,000 ms of CPU each. That is a different optimization problem.
+
+**Caveat:** Plan-cache numbers reset when plans are removed or after an engine restart. Plans still executing may not yet have updated the finished-execution statistics. Use Query Store to correlate time windows instead of assuming a cache ranking proves what happened at 9 AM.
+
+### SQL Script 04 — Group cached statements by query hash
+
+```sql
+/*
+CASE 011 / SCRIPT 04 — GROUP BY QUERY HASH
+PURPOSE: Group matching query shapes that may have
+         several cached plans or compilation contexts.
+SAFETY: READ ONLY.
+NOTE: Query hashes are investigation aids, not globally
+      unique business identifiers. Inspect SQL text too.
+*/
+SELECT TOP (20)
+    qs.query_hash,
+    SUM(qs.execution_count) AS TotalExecutions,
+    CONVERT(decimal(18,1),
+        SUM(qs.total_worker_time) / 1000.0) AS TotalCPU_MS,
+    CONVERT(decimal(18,2),
+        SUM(qs.total_worker_time) / 1000.0 /
+        NULLIF(SUM(qs.execution_count), 0)) AS AvgCPU_MS,
+    CONVERT(decimal(18,0),
+        SUM(qs.total_logical_reads) * 1.0 /
+        NULLIF(SUM(qs.execution_count), 0)) AS AvgLogicalReads,
+    COUNT(*) AS CachedStatementEntries
+FROM sys.dm_exec_query_stats AS qs
+GROUP BY qs.query_hash
+ORDER BY SUM(qs.total_worker_time) DESC;
+```
+
+**Why we use both scripts:** Script 03 shows individual cached plan/statement entries. Script 04 provides a broad view across multiple entries for a query shape. Similar hashes can occur in different database contexts; confirm text and database before proposing a fix.
+
+---
+
+## 6. Step 3 — Prove *when* the CPU-consuming query became expensive
+
+The cache says a query used 720 seconds of CPU. Did that happen today or last week? Query Store is better suited to this question because it captures query plans and runtime data in time intervals.
+
+Query Store may be disabled, capture selectively, or be in read-only state. If so, use existing monitoring traces, safe live sampling, and application telemetry rather than interpreting missing rows as proof that nothing ran.
+
+### SQL Script 05 — Check Query Store status
+
+```sql
+/*
+CASE 011 / SCRIPT 05 — QUERY STORE HEALTH
+PURPOSE: Confirm that Query Store was enabled and
+         collecting relevant performance evidence.
+SAFETY: READ ONLY. Run inside the affected database.
+*/
+SELECT
+    actual_state_desc,
+    desired_state_desc,
+    readonly_reason,
+    query_capture_mode_desc,
+    current_storage_size_mb,
+    max_storage_size_mb,
+    interval_length_minutes
+FROM sys.database_query_store_options;
+```
+
+**Interpretation:** `READ_WRITE` means Query Store is able to capture, subject to its settings. `READ_ONLY` can preserve older history but not necessarily the current incident. Capture policies can exclude infrequent statements.
+
+### SQL Script 06 — Top Query Store CPU plans in the last four hours
+
+```sql
+/*
+CASE 011 / SCRIPT 06 — CPU BY QUERY STORE PLAN
+PURPOSE: Rank captured queries/plans by total CPU
+         in recent Query Store runtime intervals.
+SAFETY: READ ONLY. Run in the affected database.
+UNITS: avg_cpu_time is MICROSECONDS.
+NOTE: Interval overlap and capture policies mean this
+      is approximate time-window attribution, not a
+      second-by-second CPU process meter.
+*/
+SELECT TOP (20)
+    q.query_id,
+    q.query_hash,
+    p.plan_id,
+    SUM(rs.count_executions) AS Executions,
+    CONVERT(decimal(18,1),
+        SUM(rs.avg_cpu_time * rs.count_executions)
+        / 1000.0) AS TotalCPU_MS,
+    CONVERT(decimal(18,2),
+        SUM(rs.avg_cpu_time * rs.count_executions)
+        / NULLIF(SUM(rs.count_executions), 0)
+        / 1000.0) AS AvgCPU_MS,
+    CONVERT(decimal(18,0),
+        SUM(rs.avg_logical_io_reads * rs.count_executions)
+        / NULLIF(SUM(rs.count_executions), 0)) AS AvgReads,
+    LEFT(CONVERT(nvarchar(4000), qt.query_sql_text), 400)
+        AS SQLSample
+FROM sys.query_store_query AS q
+JOIN sys.query_store_query_text AS qt
+    ON qt.query_text_id = q.query_text_id
+JOIN sys.query_store_plan AS p
+    ON p.query_id = q.query_id
+JOIN sys.query_store_runtime_stats AS rs
+    ON rs.plan_id = p.plan_id
+JOIN sys.query_store_runtime_stats_interval AS i
+    ON i.runtime_stats_interval_id = rs.runtime_stats_interval_id
+WHERE rs.execution_type = 0
+  AND i.start_time >= DATEADD(HOUR, -4, SYSUTCDATETIME())
+GROUP BY
+    q.query_id,
+    q.query_hash,
+    p.plan_id,
+    CONVERT(nvarchar(4000), qt.query_sql_text)
+ORDER BY TotalCPU_MS DESC;
+```
+
+**Teaching note:** The current Query Store interval can have several in-memory and persisted rows; summing rows by plan and interval is intentional. Interval metrics are averages multiplied by execution counts, so these are estimates of cumulative CPU in captured executions, not CPU percentages. Because an interval can straddle the four-hour boundary, narrow-window comparisons require care.
+
+### Example finding
+
+At 8:55 AM, query 1845 changed from plan 710 to plan 742:
+
+| Plan | Executions (sample window) | Average CPU | Average reads |
+|---:|---:|---:|---:|
+| 710 | 6,200 | 15 ms | 460 |
+| 742 | 5,900 | 125 ms | 48,900 |
+
+Now we have a concrete lead: CPU per execution and logical reads jumped on the new plan at roughly the incident start. But perhaps the workload began using different parameter values; a plan change alone is not proof of cause.
+
+---
+
+## 7. Step 4 — Compare plan behavior before and after the spike
+
+### SQL Script 07 — Query Store plan timeline for one query
+
+```sql
+/*
+CASE 011 / SCRIPT 07 — PLAN-BY-INTERVAL COMPARISON
+PURPOSE: See when a known query_id's plans changed
+         in CPU cost, duration, reads and frequency.
+SAFETY: READ ONLY. Replace @QueryId.
+*/
+DECLARE @QueryId bigint = 1845;
+
+SELECT
+    i.start_time AS IntervalStartUTC,
+    p.plan_id,
+    p.is_forced_plan,
+    SUM(rs.count_executions) AS Executions,
+    CONVERT(decimal(18,2),
+        SUM(rs.avg_cpu_time * rs.count_executions)
+        / NULLIF(SUM(rs.count_executions), 0)
+        / 1000.0) AS AvgCPU_MS,
+    CONVERT(decimal(18,2),
+        SUM(rs.avg_duration * rs.count_executions)
+        / NULLIF(SUM(rs.count_executions), 0)
+        / 1000.0) AS AvgDuration_MS,
+    CONVERT(decimal(18,0),
+        SUM(rs.avg_logical_io_reads * rs.count_executions)
+        / NULLIF(SUM(rs.count_executions), 0)) AS AvgReads
+FROM sys.query_store_plan AS p
+JOIN sys.query_store_runtime_stats AS rs
+    ON rs.plan_id = p.plan_id
+JOIN sys.query_store_runtime_stats_interval AS i
+    ON i.runtime_stats_interval_id = rs.runtime_stats_interval_id
+WHERE p.query_id = @QueryId
+  AND rs.execution_type = 0
+  AND i.start_time >= DATEADD(HOUR, -24, SYSUTCDATETIME())
+GROUP BY i.start_time, p.plan_id, p.is_forced_plan
+ORDER BY i.start_time, p.plan_id;
+```
+
+**How a DBA uses it:** Compare execution counts, CPU/execution, reads/execution, and duration **within comparable intervals**. A rise in aggregate CPU can come from more executions, more CPU per execution, or both. Look for the exact mechanism.
+
+**Plan inspection:** Query Store's stored plan is a compiled plan. For actual-versus-estimated row counts, capture an *actual execution plan* in a representative, appropriately sized test environment. Look for excessive scans, high-cost joins, sorts/hashes, poor cardinality estimates, memory spills, missing predicates, and implicit conversions. Never force a plan solely because its plan ID was previously associated with lower averages.
+
+### SQL Script 08 — Show Query Store plan XML for review
+
+```sql
+/*
+CASE 011 / SCRIPT 08 — RETRIEVE STORED PLAN XML
+PURPOSE: Open the Query Store *compiled* plan in SSMS.
+SAFETY: READ ONLY.
+CAUTION: Avoid retrieving many large XML plans during
+         an incident. Query Store plan XML is not an
+         actual-execution plan with real row counts.
+*/
+DECLARE @PlanId bigint = 742;
+
+SELECT
+    plan_id,
+    query_id,
+    is_forced_plan,
+    TRY_CONVERT(xml, query_plan) AS CompiledPlanXML
+FROM sys.query_store_plan
+WHERE plan_id = @PlanId;
+```
+
+---
+
+## 8. Step 5 — Is this CPU pressure, excessive compiling, or something else?
+
+Imagine that no single expensive plan dominates, but compilation traffic has tripled. A new application release could be sending thousands of unique literal SQL statements instead of parameterized queries. That causes repeated optimization work and more entries in the plan cache.
+
+Alternatively, the hypervisor may be oversubscribed, or another host process may be taking CPU away from SQL Server. We should test competing explanations.
+
+### SQL Script 09 — Check runnable scheduler queues
+
+```sql
+/*
+CASE 011 / SCRIPT 09 — CPU SCHEDULER QUEUES
+PURPOSE: Find workers waiting to run on CPU schedulers.
+SAFETY: READ ONLY.
+APPLIES: SQL Server on-premises and Azure VMs;
+         Managed Instance where DMV access permits.
+CAUTION: Snapshot data; repeat a few times if needed.
+         Not a portable host CPU-percent calculation.
+*/
+SELECT
+    scheduler_id,
+    cpu_id,
+    status,
+    runnable_tasks_count,
+    current_tasks_count,
+    active_workers_count,
+    work_queue_count,
+    pending_disk_io_count
+FROM sys.dm_os_schedulers
+WHERE status = N'VISIBLE ONLINE'
+ORDER BY runnable_tasks_count DESC, scheduler_id;
+```
+
+**Interpretation:** Persistent nonzero runnable queues across visible online schedulers, combined with high SQL-process CPU and rising latency, support CPU pressure. A single snapshot with `runnable_tasks_count = 2` is not sufficient proof of saturation. The `work_queue_count` is about workers awaiting assignment; it is not interchangeable with runnable tasks waiting for CPU.
+
+### SQL Script 10 — Sample compilation and request rates
+
+```sql
+/*
+CASE 011 / SCRIPT 10 — COMPILATION RATE SAMPLE
+PURPOSE: Calculate 10-second rates from cumulative
+         SQL Server performance counters.
+SAFETY: READ ONLY, but waits 10 seconds intentionally.
+APPLIES: SQL Server on-premises / Azure VM;
+         Managed Instance only if counters are exposed.
+NOTE: Counter names ending /sec are cumulative in
+      this DMV; subtract samples to compute actual rates.
+*/
+DECLARE @Start datetime2(3) = SYSUTCDATETIME();
+DECLARE @Sample TABLE
+(
+    CounterName nvarchar(128) PRIMARY KEY,
+    FirstValue bigint NOT NULL
+);
+
+INSERT INTO @Sample (CounterName, FirstValue)
+SELECT counter_name, MAX(cntr_value)
+FROM sys.dm_os_performance_counters
+WHERE object_name LIKE N'%:SQL Statistics%'
+  AND counter_name IN
+  (
+      N'Batch Requests/sec',
+      N'SQL Compilations/sec',
+      N'SQL Re-Compilations/sec'
+  )
+GROUP BY counter_name;
+
+WAITFOR DELAY '00:00:10';
+
+SELECT
+    p.counter_name,
+    CONVERT(decimal(18,2),
+        (MAX(p.cntr_value) - s.FirstValue) * 1.0 /
+        NULLIF(DATEDIFF(MILLISECOND, @Start,
+            SYSUTCDATETIME()) / 1000.0, 0)) AS PerSecond
+FROM sys.dm_os_performance_counters AS p
+JOIN @Sample AS s
+    ON s.CounterName = p.counter_name
+WHERE p.object_name LIKE N'%:SQL Statistics%'
+GROUP BY p.counter_name, s.FirstValue
+ORDER BY p.counter_name;
+```
+
+**Interpretation:** Compare the rate of SQL compilations and recompilations with batch requests during both healthy and incident periods. A high ratio can suggest excessive dynamic or frequently recompiled statements, but compilation counters are not themselves a CPU profiler. Review actual query workloads and plans before changing parameterization behavior.
+
+**Operational nuance:** This example assumes one relevant SQL Statistics counter set. If your environment exposes multiple similarly named sets or the counter resets during sampling, review the raw output and adapt the grouping. Do not run rapid, repeated samples during a critical incident without a reason.
+
+### SQL Script 11 — Check current waits, not just CPU
+
+```sql
+/*
+CASE 011 / SCRIPT 11 — ACTIVE TASK WAITS
+PURPOSE: Check whether the apparently slow workload
+         is actually blocked or waiting on I/O/memory.
+SAFETY: READ ONLY; appropriate permissions required.
+*/
+SELECT TOP (30)
+    wt.session_id,
+    wt.wait_type,
+    wt.wait_duration_ms,
+    wt.blocking_session_id,
+    wt.resource_description
+FROM sys.dm_os_waiting_tasks AS wt
+WHERE wt.session_id > 50
+ORDER BY wt.wait_duration_ms DESC;
+```
+
+If the main symptom is waiting on `LCK_M_%`, `PAGEIOLATCH_%`, or `RESOURCE_SEMAPHORE`, the high CPU may be only one part of the problem. Do not assume that fixing the biggest wait will fix CPU or vice versa. `SOS_SCHEDULER_YIELD` can be associated with CPU-intensive queries, but it must be interpreted alongside utilization, logical reads, runnable queues, and workload context.
+
+---
+
+## 9. Query Store wait categories: the missing context
+
+Query Store can capture wait categories associated with completed query plans. CPU-related wait evidence helps show a query is competing to run, while lock or I/O waits suggest a different limiting resource.
+
+### SQL Script 12 — Query Store waits for an identified query
+
+```sql
+/*
+CASE 011 / SCRIPT 12 — QUERY STORE WAIT CATEGORIES
+PURPOSE: Review captured waits for a known query_id.
+SAFETY: READ ONLY.
+REQUIRES: Query Store wait-stat capture enabled.
+NOTE: Categories represent sampled/aggregated waits,
+      not the entire execution timeline of one request.
+*/
+DECLARE @QueryId bigint = 1845;
+
+SELECT TOP (20)
+    p.plan_id,
+    w.wait_category_desc,
+    SUM(w.total_query_wait_time_ms) AS TotalWait_MS
+FROM sys.query_store_plan AS p
+JOIN sys.query_store_wait_stats AS w
+    ON w.plan_id = p.plan_id
+JOIN sys.query_store_runtime_stats_interval AS i
+    ON i.runtime_stats_interval_id = w.runtime_stats_interval_id
+WHERE p.query_id = @QueryId
+  AND w.execution_type = 0
+  AND i.start_time >= DATEADD(HOUR, -4, SYSUTCDATETIME())
+GROUP BY p.plan_id, w.wait_category_desc
+ORDER BY TotalWait_MS DESC;
+```
+
+**Example interpretation:** If plan 742 shows considerable `CPU` wait-category time *and* elevated average CPU per execution, it may be competing for scheduler time while doing expensive work. If it instead shows long `Lock` waits, resolve blocking separately. Neither category alone authorizes an index change or a restart.
+
+---
+
+## 10. Step 6 — Check indexes, predicates and statistics before proposing a fix
+
+For our story, a newly deployed reporting query is scanning a large `SalesOrders` table every time the OrderAPI asks for a single day of transactions.
+
+Suppose the code looks like this:
+
+### SQL Script 13 — A CPU-heavy date filter (demonstration only)
+
+```sql
+/*
+CASE 011 / SCRIPT 13 — POOR FILTER DESIGN
+ILLUSTRATIVE SCHEMA: dbo.SalesOrders
+  (OrderID, OrderDate, CustomerID, OrderAmount)
+PURPOSE: Show a predicate that can cause a large scan.
+SAFETY: READ-ONLY SELECT; may be expensive on large data.
+RUN ONLY IN REPRESENTATIVE STAGING.
+*/
+DECLARE @DayText char(10) = '2026-11-15';
+
+SET STATISTICS IO ON;
+SET STATISTICS TIME ON;
+
+SELECT COUNT_BIG(*) AS OrdersForDay
+FROM dbo.SalesOrders
+WHERE CONVERT(char(10), OrderDate, 120) = @DayText;
+
+SET STATISTICS TIME OFF;
+SET STATISTICS IO OFF;
+```
+
+**Why this might be expensive:** SQL Server is asked to transform the indexed date column into a character string as part of the predicate. Many such expressions prevent efficient range seeking. The optimizer may scan a large index or table and use CPU evaluating the predicate. Some conversions are specially optimized, so verify the *actual plan* and measurements rather than assuming every conversion guarantees a scan.
+
+### SQL Script 14 — A typed half-open date range
+
+```sql
+/*
+CASE 011 / SCRIPT 14 — CANDIDATE QUERY FIX
+PURPOSE: Preserve date semantics without converting
+         the indexed OrderDate column in the WHERE clause.
+SAFETY: READ-ONLY SELECT; staging test first.
+IMPORTANT: Align boundaries with the column's stored
+           time zone and data type.
+*/
+DECLARE @DayStart datetime2(3) = '2026-11-15T00:00:00.000';
+DECLARE @DayEndExclusive datetime2(3) = '2026-11-16T00:00:00.000';
+
+SET STATISTICS IO ON;
+SET STATISTICS TIME ON;
+
+SELECT COUNT_BIG(*) AS OrdersForDay
+FROM dbo.SalesOrders
+WHERE OrderDate >= @DayStart
+  AND OrderDate < @DayEndExclusive;
+
+SET STATISTICS TIME OFF;
+SET STATISTICS IO OFF;
+```
+
+**Instructor discussion:** This is a candidate fix only if `OrderDate` filtering is actually involved in the CPU-heavy workload. It may reduce the number of pages scanned. If most of the table falls in the date range, a scan may still be sensible. Verify matching result counts, proper UTC/local boundaries, IO, CPU, elapsed time, and an actual execution plan.
+
+### SQL Script 15 — Inspect statistics freshness for a known table
+
+```sql
+/*
+CASE 011 / SCRIPT 15 — STATISTICS PROPERTIES
+PURPOSE: Look for old estimates or significant changes
+         in data distribution before updating statistics.
+SAFETY: READ ONLY. Run in the affected database.
+*/
+SELECT
+    st.name AS StatisticsName,
+    p.last_updated,
+    p.rows,
+    p.rows_sampled,
+    p.modification_counter,
+    st.auto_created,
+    st.user_created
+FROM sys.stats AS st
+OUTER APPLY sys.dm_db_stats_properties(
+    st.object_id, st.stats_id) AS p
+WHERE st.object_id = OBJECT_ID(N'dbo.SalesOrders')
+ORDER BY p.modification_counter DESC;
+```
+
+`modification_counter` concerns changes to the leading statistics column (with special cases for memory-optimized tables). It is not a generic counter for every column of every row. An older `last_updated` date does not automatically mean statistics are wrong; inspect cardinality errors and actual data distribution first.
+
+### SQL Script 16 — Candidate index change (disabled)
+
+```sql
+/*
+CASE 011 / SCRIPT 16 — OPTIONAL INDEX DESIGN
+PURPOSE: Show one possible supporting index for a
+         selective OrderDate aggregation.
+STATUS: DISABLED DDL — NOT SAFE TO APPLY BLINDLY.
+BEFORE USE:
+  - Review current indexes and execution plans.
+  - Measure read/query gains in staging.
+  - Estimate write amplification and storage cost.
+  - Obtain change approval and plan rollback.
+*/
+
+/*
+CREATE INDEX IX_SalesOrders_OrderDate_Example
+ON dbo.SalesOrders (OrderDate)
+INCLUDE (OrderAmount);
+*/
+
+/*
+-- Example rollback only if this index was created:
+DROP INDEX IX_SalesOrders_OrderDate_Example
+ON dbo.SalesOrders;
+*/
+```
+
+**Don't treat an index as free:** It can reduce SELECT CPU while increasing INSERT/UPDATE/DELETE work, log generation, storage, and maintenance. Test a full representative workload, especially when the business system is write-heavy.
+
+---
+
+## 11. Step 7 — Distinguish costly queries from excessive traffic
+
+Suppose the query's average CPU rises from 15 ms to 125 ms after plan 742 appears. That supports a plan/query inefficiency explanation.
+
+But suppose average CPU stays at 5 ms, while executions rise from 4,000 to 60,000 per minute. That is mainly a **volume** issue. The application could be issuing redundant calls, an endpoint could be misconfigured, or a retry loop could amplify request traffic.
+
+### Root-cause decision table
+
+| Evidence | Likely issue | Next diagnostic | Preferred correction |
+|---|---|---|---|
+| CPU/execution rises, reads/execution rises | Plan or query regression | Compare plans, parameters, statistics | Fix access path or plan strategy |
+| CPU/execution stable, executions surge | Call frequency/traffic | Correlate API logs, retries, Query Store count | Reduce redundant calls; throttle safely |
+| Compile rate unusually high | Compilations/recompilations | Inspect dynamic SQL and plan reuse | Correct parameterization/plan reuse |
+| SQL-process CPU modest; host CPU very high | Non-SQL process | OS/VM process counters | Repair competing process/service |
+| High scheduler queues and SQL CPU | CPU contention | Current queries and system concurrency | Tune or contain hot workload |
+| CPU low but requests slow | Waiting not execution | Current waits and blockers | Follow the specific wait path |
+| Azure CPU limit reached | Service-tier saturation | Azure metrics and top query CPU | Optimize workload; evaluate scaling |
+
+**Practical rule:** Decide whether the workload is doing **more expensive work per call** or simply **many more calls**. It affects both the correct fix and the way you measure success.
+
+---
+
+## 12. Azure SQL Database and Managed Instance: don't assume host CPU semantics
+
+In Azure SQL Database, `avg_cpu_percent` is a percentage of the database's allowed CPU capacity for its service objective. It is not necessarily the CPU usage of a dedicated virtual machine or of the underlying physical host. Azure metrics distinguish user workload CPU and broader engine activity in some views.
+
+### SQL Script 17 — Azure SQL Database resource utilization
+
+```sql
+/*
+CASE 011 / SCRIPT 17 — AZURE SQL DATABASE
+PURPOSE: Review recent database-level CPU and I/O
+         percentages relative to the service limits.
+PLATFORM: AZURE SQL DATABASE ONLY.
+NOT FOR: Azure SQL Managed Instance.
+SAFETY: READ ONLY.
+*/
+SELECT TOP (60)
+    end_time,
+    avg_cpu_percent,
+    avg_instance_cpu_percent,
+    avg_data_io_percent,
+    avg_log_write_percent,
+    max_worker_percent
+FROM sys.dm_db_resource_stats
+ORDER BY end_time DESC;
+```
+
+**Interpretation:** If `avg_cpu_percent` repeatedly approaches 100% and the business reports rising p95, investigate the top Query Store CPU consumers first. If CPU is near the limit even after optimization, right-sizing the service objective may be warranted. `sys.dm_db_resource_stats` samples at roughly 15-second intervals and retains a short history (about an hour); use Azure Monitor for longer time horizons.
+
+### SQL Script 18 — Azure SQL Managed Instance resource utilization
+
+```sql
+/*
+CASE 011 / SCRIPT 18 — AZURE MANAGED INSTANCE
+PURPOSE: Review CPU utilization at the managed-instance
+         service tier, rather than a SQL Database scope.
+PLATFORM: AZURE SQL MANAGED INSTANCE ONLY.
+SAFETY: READ ONLY.
+*/
+SELECT TOP (60)
+    start_time,
+    end_time,
+    avg_cpu_percent,
+    virtual_core_count,
+    sku
+FROM sys.server_resource_stats
+ORDER BY start_time DESC;
+```
+
+**Managed Instance note:** `sys.server_resource_stats` is platform-specific and may have version-dependent details. Verify the available columns. SQL Server running inside an Azure VM should instead use OS/VM CPU monitoring combined with SQL Server DMVs and Query Store.
+
+**Hybrid note:** When the app connects from on-premises to Azure or vice versa, network latency can worsen app response time. Network delays alone do not explain SQL CPU staying near 100%; prove the SQL workload consumes the CPU before blaming cross-environment connectivity.
+
+---
+
+## 13. Step 8 — Mitigate safely when production is suffering
+
+Our illustrative incident suggests the OrderAPI began using a costly plan around 8:55 AM. At 9:07 AM, users are timing out. We need a containment plan—but not a panic button.
+
+**First discuss risk with the incident commander:** Which business transactions may be interrupted? Can you pause a specific analytical batch or disable a single feature? What telemetry will confirm that containment worked? How will it be reversed?
+
+| Confirmed finding | Safer *candidate* mitigation | Risks and safeguards |
+|---|---|---|
+| Noncritical batch dominates CPU | Pause or reschedule its next execution | Obtain owner approval; preserve checkpoints |
+| New endpoint produces excessive traffic | Rate-limit only the identified endpoint | Preserve business-critical traffic and retries |
+| Confirmed plan regression | Consider temporary Query Store plan forcing | Test representative parameters; monitor forcing status; have unforce procedure |
+| Expensive report competing with OLTP | Limit report concurrency or schedule it off-peak | Avoid incorrect or incomplete reports |
+| Azure workload exceeds service CPU limits | Consider temporary approved scale-up | Check pricing, tier limits, propagation time |
+
+### Optional Query Store mitigation — intentionally disabled
+
+```sql
+/*
+CASE 011 / OPTIONAL CHANGE — FORCE A VERIFIED PLAN
+WARNING: This changes behavior. DO NOT run unreviewed.
+REQUIREMENTS:
+ - Correct query and plan IDs, matching database.
+ - A known-good prior plan tested for realistic parameters.
+ - Production approval, monitoring and rollback plan.
+
+-- Example only; uncomment only after approval:
+EXEC sys.sp_query_store_force_plan
+     @query_id = 1845,
+     @plan_id = 710;
+
+-- Reversal example, when required:
+EXEC sys.sp_query_store_unforce_plan
+     @query_id = 1845,
+     @plan_id = 710;
+*/
+```
+
+**Plan forcing can fail or prove unsuitable** after data changes; it is not a substitute for a permanent correction. Review forcing status/reasons and performance. Avoid instance-wide `DBCC FREEPROCCACHE`, random MAXDOP changes, unreviewed statistics updates, and SQL service restarts as reflexive remedies. These can create fresh CPU bursts or hide the evidence you need.
+
+---
+
+## 14. Step 9 — Build the permanent fix around measured CPU work
+
+In our scenario, a post-release plan changed from an efficient index access path to a repeated scan. Rewriting the predicate, validating parameter types, updating specifically relevant statistics **when justified**, or implementing a tested index can reduce the actual work per request.
+
+The lasting plan should answer these questions:
+
+1. **Why did CPU rise?** Increased reads/execution, increased executions, heavy compilations, or infrastructure competition?
+2. **Which exact change fixes it?** Query rewrite, plan correction, application retry reduction, batch redesign, targeted stats, or a validated index?
+3. **What else could regress?** Other parameter values, write throughput, different customer sizes, off-peak reports, or Azure cost?
+4. **What is the rollback?** Restore old code, remove an optional index, unforce a plan, or reverse a traffic-policy change.
+5. **How will recurrence be detected?** CPU service-tier utilization, Top N query CPU, application p95, timeout rate, and execution frequency.
+
+### A small field story: the “cheap” query that wasn't cheap
+
+At a previous fictional customer, the team insisted a lookup couldn't be a problem because it completed in 5 ms. But it had been added inside a loop that executed once per line item. A page showing 100 orders now triggered thousands of lookups. The query was individually quick; the application was collectively expensive.
+
+A single well-structured query or properly batched request reduced network round trips and repeated SQL work. The lesson wasn't “add more CPU.” It was “stop asking for the same work thousands of times.”
+
+---
+
+## 15. Step 10 — Verify under comparable business load
+
+A common failure in troubleshooting: CPU was 99% at 9 AM, a change was made at 6 PM, CPU fell to 20%, and the case was declared closed. Of course CPU fell—users went home.
+
+A valid comparison requires similar concurrency, request rates, report mix, dataset size, and time-of-day conditions. Compare **service outcome** as well as the engine's workload cost.
+
+### Example verification (fictional numbers)
+
+| Metric | Healthy baseline | During incident | After validated fix |
+|---|---:|---:|---:|
+| SQL-process CPU | 38% | 96% | 43% |
+| Orders completed/minute | 1,150 | 730 | 1,180 |
+| Order API p95 | 250 ms | 9.6 sec | 270 ms |
+| Query 1845 avg CPU/execution | 15 ms | 125 ms | 17 ms |
+| Query 1845 avg logical reads | 460 | 48,900 | 520 |
+| Application timeouts | 0.1% | 11.8% | 0.1% |
+
+The table supports an improvement only if the request mix and transaction correctness are comparable and the after-state persists through a meaningful peak window.
+
+### SQL Script 19 — Recheck the Query Store CPU baseline
+
+```sql
+/*
+CASE 011 / SCRIPT 19 — POST-FIX QUERY VERIFICATION
+PURPOSE: Compare execution frequency, average CPU,
+         reads and duration for the identified query.
+SAFETY: READ ONLY.
+Use the same query_id, business period and parameters
+as the pre-change review whenever possible.
+*/
+DECLARE @QueryId bigint = 1845;
+
+SELECT
+    i.start_time AS IntervalStartUTC,
+    SUM(rs.count_executions) AS Executions,
+    CONVERT(decimal(18,2),
+        SUM(rs.avg_cpu_time * rs.count_executions) /
+        NULLIF(SUM(rs.count_executions),0) / 1000.0)
+        AS AvgCPU_MS,
+    CONVERT(decimal(18,0),
+        SUM(rs.avg_logical_io_reads * rs.count_executions) /
+        NULLIF(SUM(rs.count_executions),0))
+        AS AvgLogicalReads,
+    CONVERT(decimal(18,2),
+        SUM(rs.avg_duration * rs.count_executions) /
+        NULLIF(SUM(rs.count_executions),0) / 1000.0)
+        AS AvgElapsed_MS
+FROM sys.query_store_plan AS p
+JOIN sys.query_store_runtime_stats AS rs
+    ON rs.plan_id = p.plan_id
+JOIN sys.query_store_runtime_stats_interval AS i
+    ON i.runtime_stats_interval_id = rs.runtime_stats_interval_id
+WHERE p.query_id = @QueryId
+  AND rs.execution_type = 0
+  AND i.start_time >= DATEADD(HOUR,-24,SYSUTCDATETIME())
+GROUP BY i.start_time
+ORDER BY i.start_time;
+```
+
+**Remember:** This query aggregates by Query Store interval. It is not an endpoint p95 query, and the database may have multiple plans during an interval. Collect application p95 from application telemetry; correlate the timestamps in UTC.
+
+---
+
+## 16. Practical investigation lab (nonproduction)
+
+**Purpose:** Teach the difference between high CPU per call and high aggregate CPU from repeated calls—without generating dangerous load on production.
+
+**Lab setup:** In a disposable, representative training database, use a small sample of `dbo.SalesOrders` with `OrderDate`, `OrderID`, and `OrderAmount` and an approved test workload. Do not run infinite loops or deliberate CPU burners on shared resources.
+
+### Lab A — Baseline a selective date filter
+
+1. Choose a one-day range with a modest number of rows.
+2. Enable `SET STATISTICS IO/TIME` around an approved `SELECT` in staging.
+3. Capture logical reads, worker CPU and elapsed time.
+4. Save the estimated and actual execution plans where appropriate.
+
+### Lab B — Compare an expression-wrapped predicate
+
+1. Run Script 13 against the same data, then Script 14.
+2. Verify the same row counts; check date/time boundaries.
+3. Compare logical reads, access method, and CPU.
+4. Explain whether the original predicate caused unnecessary work in **your** dataset.
+
+### Lab C — Compare request frequency
+
+1. Use a bounded application load test at a fixed concurrency.
+2. Record Query Store executions and avg CPU per execution.
+3. Increase requests gradually within a preapproved envelope.
+4. Observe throughput versus p95 and scheduler queues.
+5. Stop the test if it approaches agreed CPU, latency or error thresholds.
+
+### Lab D — Produce an incident decision record
+
+Document the exact query ID/hash, before/after plans, evidence of the root cause, chosen mitigation, risk owner, change approval, rollback trigger, verification sample window, and final business result.
+
+**Micro-challenge:** If SQL CPU stays at 95% while throughput falls after a release, what evidence separates (a) a new expensive plan from (b) three times as many requests? Answer: compare CPU per execution and reads per execution **alongside** execution frequency and the application request rate over matching time windows.
+
+---
+
+## 17. The one-page DBA emergency quick-fix card
+
+> **CASE 011: SQL Server CPU Stays Near 100%**
+>
+> **Symptom:** Sustained CPU pressure and degraded business transactions.
+>
+> **1 — Confirm ownership.** Compare SQL process CPU with host/VM CPU (or Azure SQL tier CPU). Record time and affected services.
+>
+> **2 — Identify current work.** Use Script 02 for active requests. Check CPU ms, logical reads, query hash and application name.
+>
+> **3 — Rank historical consumers.** Use Scripts 03–07. Compare CPU per call, total CPU, execution frequency and Query Store plans.
+>
+> **4 — Rule out alternatives.** Use scheduler, compilation and wait evidence. Check OS processes and virtualization when SQL doesn't own the host CPU.
+>
+> **5 — Mitigate with approval.** Contain proven runaway batches or calls; consider a tested known-good plan. Do not restart blindly.
+>
+> **6 — Fix the measured cause.** Tune the expensive plan, reduce unnecessary requests, adjust targeted stats or indexes, or right-size proven capacity limits.
+>
+> **7 — Verify at comparable load.** Recheck worker CPU, reads, throughput, errors, p95, and write-side regressions.
+
+### Closing checklist
+
+- [ ] Exact incident start and business impact recorded.
+- [ ] Host/VM/service-tier CPU distinguished from SQL process CPU.
+- [ ] Top query IDs/hashes and statement text confirmed.
+- [ ] CPU per execution compared with number of executions.
+- [ ] Query Store plans reviewed over before/after windows.
+- [ ] Compilation, waiting, other-process and virtualization hypotheses assessed.
+- [ ] Change owner, risk, approval and rollback trigger recorded.
+- [ ] Query results and critical read/write transactions validated.
+- [ ] CPU, p95, throughput, timeouts and query worker time retested under representative concurrency.
+- [ ] Monitoring threshold and recurrence-prevention owner assigned.
+
+---
+
+## 18. Senior DBA field notes — five mistakes worth avoiding
+
+**Mistake 1: “CPU is at 100%; add more CPU immediately.”**  
+Sometimes necessary, but first prove whether work per request increased or call frequency exploded. Scaling an inefficient query can become an expensive subscription to the same problem.
+
+**Mistake 2: “The longest request must be using the most CPU.”**  
+A blocked request can be slow with almost no CPU. Rank CPU consumed, not just elapsed duration.
+
+**Mistake 3: “A scan means SQL Server is broken.”**  
+Scans can be the correct plan for broad ranges. The issue is unnecessary work for the actual filter and dataset, not the word *Scan* in an execution plan.
+
+**Mistake 4: “Clear the plan cache; it helped last time.”**  
+Instance-wide cache clearing discards valuable plans and can generate fresh compilation CPU. A targeted, reviewed correction is safer and more informative.
+
+**Mistake 5: “CPU dropped after the fix, so we're done.”**  
+CPU also drops when traffic drops. Validate matching workload, transaction correctness and the application's service-level metrics.
+
+### Final instructor's takeaway
+
+A SQL Server instance at 100% CPU is not telling you *why* it is busy. It is telling you that you have a limited amount of processing capacity and a workload demanding more work than expected.
+
+The experienced DBA doesn't begin by throwing hardware at the dashboard. They ask:
+
+> **Who consumed the CPU? Did each request become more expensive, or did the number of requests explode? What changed? And how do we prove the correction improved the business outcome?**
+
+That is the difference between making the CPU graph greener and genuinely solving a production problem.
+
+---
+
+**Editorial production note:** These are training examples. Object names, identifiers, date values and measured results are illustrative. Execute read-only diagnostics with appropriate privileges and review their resource cost; test all proposed DDL, plan forcing, capacity adjustments and workload changes in an approved representative environment. This edition intentionally contains **no separate Microsoft Learn references section**.
+
+
+
+---
 
 <a id="case-012"></a>
 ### Case 012 — CPU Spikes Despite Stable Transaction Volume
@@ -9022,239 +10032,4 @@ This is a training manuscript with illustrative schema names, data, plans, and p
 6. **Verify and close.** Confirm lower lock memory/blocking without breaking isolation expectations or inflating version storage. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
 
 <a id="case-095"></a>
-### Case 095 — Dynamic SQL Compilation Storms Reduce Throughput
-
-**Observed symptom:** High compilations under identical sp_executesql calls.  
-**Primary starting evidence:** Inspect compile contention and plan-cache patterns.  
-**Applies to:** `SQL25` · **Reader-demand estimate:** `E`
-
-1. **Confirm and scope.** Confirm the reported behavior (“High compilations under identical sp_executesql calls”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
-2. **Collect evidence.** Collect compilations/sec, plan-cache reuses and SQL text patterns generated by the application or assistant.
-3. **Isolate root cause.** Identify distinct literal variants, schema changes, frequent recompiles and compilation-time waits.
-4. **Mitigate safely.** Rate-limit the offending generator or pause repetitive query construction under incident command. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
-5. **Apply lasting correction.** Generate stable parameterized SQL, reuse safe templates and limit dynamic object-name variation. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
-6. **Verify and close.** Verify cache reuse, compile CPU and correct handling of different literal/parameter combinations. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
-
-<a id="case-096"></a>
-### Case 096 — Degree of Parallelism Feedback Causes Plan Variability
-
-**Observed symptom:** DOP changes across executions.  
-**Primary starting evidence:** Inspect Query Store feedback and performance history.  
-**Applies to:** `SQL,VM,DB,MI` · **Reader-demand estimate:** `E`
-
-1. **Confirm and scope.** Confirm the reported behavior (“DOP changes across executions”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
-2. **Collect evidence.** Confirm Query Store READ_WRITE, compatibility >=160 and DOP feedback eligibility in the platform/update policy.
-3. **Isolate root cause.** Read feedback status and compare CPU, waits, parallel threads and runtime before/after plan variation.
-4. **Mitigate safely.** Disable feedback only for a demonstrated regression through the supported scoped/query mechanism after testing. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
-5. **Apply lasting correction.** Improve query/cardinality estimates and parallelism defaults, then reassess feedback necessity. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
-6. **Verify and close.** Benchmark response time, total CPU, workload throughput and plan stability under variable concurrency. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
-
-<a id="case-097"></a>
-### Case 097 — Cardinality Estimation Feedback Is Not Helping
-
-**Observed symptom:** Estimation-driven regressions continue.  
-**Primary starting evidence:** Check feedback eligibility and persistence.  
-**Applies to:** `SQL,VM,DB,MI` · **Reader-demand estimate:** `E`
-
-1. **Confirm and scope.** Confirm the reported behavior (“Estimation-driven regressions continue”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
-2. **Collect evidence.** Inspect Query Store feedback state, compat >=160 and operator estimates for repeated eligible queries.
-3. **Isolate root cause.** Check whether CE feedback is skipped, fails to persist, or is overridden by hints or unstable statement forms.
-4. **Mitigate safely.** Use a safe alternative known-good plan only when the regression is clear. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
-5. **Apply lasting correction.** Update distributions/statistics and rewrite problematic joins/predicates; avoid speculative global CE setting changes. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
-6. **Verify and close.** Verify row-estimate accuracy and p95 performance across repeated executions and parameter sets. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
-
-<a id="case-098"></a>
-### Case 098 — Automatic Tuning Recommendations Need Human Review
-
-**Observed symptom:** Tuning action changes plan unexpectedly.  
-**Primary starting evidence:** Review recommendation evidence and before/after data.  
-**Applies to:** `DB,SQL25` · **Reader-demand estimate:** `E`
-
-1. **Confirm and scope.** Confirm the reported behavior (“Tuning action changes plan unexpectedly”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
-2. **Collect evidence.** Review supported Azure automatic tuning recommendations, estimated benefit, active policy and rollback signals.
-3. **Isolate root cause.** Independently inspect the affected query, business importance, write costs and recommendation evidence.
-4. **Mitigate safely.** Apply one reversible recommendation first in a controlled approval window; avoid bulk-accepting all suggestions. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
-5. **Apply lasting correction.** Retain only proven improvements and formalize review for plan forcing/index suggestions, including stale recommendation cleanup. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
-6. **Verify and close.** Compare CPU, reads, write amplification, p95 and whether automatic revert/recommendation state matches evidence. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
-
-<a id="case-099"></a>
-### Case 099 — AI-Generated Index Advice Harms Write Throughput
-
-**Observed symptom:** Suggested index improves reads but slows writes.  
-**Primary starting evidence:** Benchmark read/write costs, size and maintenance.  
-**Applies to:** `ALL` · **Reader-demand estimate:** `E`
-
-1. **Confirm and scope.** Confirm the reported behavior (“Suggested index improves reads but slows writes”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
-2. **Collect evidence.** Inspect the AI-generated CREATE INDEX advice against actual plans, existing indexes, predicates and write workload.
-3. **Isolate root cause.** Benchmark read improvement versus insert/update/delete latency, storage, logging and maintenance on a representative replay.
-4. **Mitigate safely.** Do not execute unattended index changes in production; reject duplicates or speculative suggestions. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
-5. **Apply lasting correction.** Approve a minimal index design only if mixed-workload benchmarks show net benefit, with a scripted rollback. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
-6. **Verify and close.** Verify application p95 for both reads and writes plus log volume and storage growth; record DBA approval. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
-
-<a id="case-100"></a>
-### Case 100 — An Optimization Looks Faster but Fails End-to-End SLAs
-
-**Observed symptom:** Query faster but app/cost still unacceptable.  
-**Primary starting evidence:** Compare p95/p99, throughput, errors and cloud cost.  
-**Applies to:** `ALL` · **Reader-demand estimate:** `H`
-
-1. **Confirm and scope.** Confirm the reported behavior (“Query faster but app/cost still unacceptable”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
-2. **Collect evidence.** Collect business-level p95/p99, errors, timeouts, throughput, Azure spend and SQL-side runtimes for the same period.
-3. **Isolate root cause.** Trace user journey from client, API and network to database to find regressions outside SQL after tuning.
-4. **Mitigate safely.** Roll back the SQL change when total service metrics degrade even if its microbenchmark looks faster. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
-5. **Apply lasting correction.** Optimize the whole transaction path and set business-facing SLIs/SLOs with end-to-end monitoring. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
-6. **Verify and close.** Require stable real-traffic or production-like replay evidence of improved end-to-end SLO and acceptable cost. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
-
----
-
-## Reusable read-only diagnostic SQL toolbox
-
-**Use:** Run only with appropriate read permissions and adjust database context. Query Store and DMV permissions change between SQL Server versions and Azure services. Keep collection windows short when the server is already under heavy load.
-
-### T1 — What is running, waiting, or blocked right now?
-
-```sql
-SELECT r.session_id, r.status, DB_NAME(r.database_id) AS database_name,
-       r.cpu_time AS cpu_ms, r.total_elapsed_time AS elapsed_ms,
-       r.logical_reads, r.reads, r.writes, r.wait_type, r.wait_time AS wait_ms,
-       r.blocking_session_id,
-       LEFT(t.text, 1000) AS batch_text
-FROM sys.dm_exec_requests AS r
-OUTER APPLY sys.dm_exec_sql_text(r.sql_handle) AS t
-WHERE r.session_id <> @@SPID AND r.session_id > 50
-ORDER BY r.total_elapsed_time DESC;
-```
-This is a point-in-time sample and does **not** reveal a sleeping head blocker by itself. Combine it with transaction and session DMVs when blocking is suspected.
-
-### T2 — Which cached statements have consumed the most CPU?
-
-```sql
-SELECT TOP (20) qs.execution_count,
-       CAST(qs.total_worker_time / 1000.0 AS decimal(18,1)) AS total_cpu_ms,
-       CAST(qs.total_worker_time / NULLIF(qs.execution_count,0) / 1000.0
-            AS decimal(18,1)) AS avg_cpu_ms,
-       qs.total_logical_reads,
-       LEFT(st.text, 1000) AS statement_batch
-FROM sys.dm_exec_query_stats AS qs
-CROSS APPLY sys.dm_exec_sql_text(qs.sql_handle) AS st
-ORDER BY qs.total_worker_time DESC;
-```
-Cache DMVs represent plans currently cached, not complete historical workload. Use Query Store to examine execution windows and evicted/recompiled plans where available.
-
-### T3 — Which queries are waiting for or consuming big memory grants?
-
-```sql
-SELECT session_id, request_id, request_time, grant_time,
-       requested_memory_kb, granted_memory_kb, used_memory_kb, wait_time_ms
-FROM sys.dm_exec_query_memory_grants
-ORDER BY requested_memory_kb DESC;
-```
-
-### T4 — Is file I/O latency increasing? (SQL Server / Azure VM / supported MI)
-
-```sql
-SELECT DB_NAME(vfs.database_id) AS database_name, mf.name AS file_name,
-       vfs.num_of_reads, vfs.num_of_writes,
-       CAST(vfs.io_stall_read_ms * 1.0 / NULLIF(vfs.num_of_reads,0)
-            AS decimal(18,2)) AS avg_read_ms,
-       CAST(vfs.io_stall_write_ms * 1.0 / NULLIF(vfs.num_of_writes,0)
-            AS decimal(18,2)) AS avg_write_ms
-FROM sys.dm_io_virtual_file_stats(NULL, NULL) AS vfs
-JOIN sys.master_files AS mf
-  ON mf.database_id = vfs.database_id AND mf.file_id = vfs.file_id
-ORDER BY avg_read_ms DESC;
-```
-Note: these are cumulative averages since counters were reset; collect timestamped deltas during the incident. Metadata permissions/visibility vary on managed platforms.
-
-### T5 — Query Store: slowest plan averages in the selected database
-
-```sql
-SELECT TOP (20) q.query_id, p.plan_id, SUM(rs.count_executions) AS executions,
-       CAST(SUM(CAST(rs.avg_duration AS float) * rs.count_executions)
-            / NULLIF(SUM(rs.count_executions),0) / 1000.0
-            AS decimal(18,2)) AS avg_duration_ms,
-       CAST(SUM(CAST(rs.avg_cpu_time AS float) * rs.count_executions)
-            / NULLIF(SUM(rs.count_executions),0) / 1000.0
-            AS decimal(18,2)) AS avg_cpu_ms
-FROM sys.query_store_runtime_stats AS rs
-JOIN sys.query_store_plan AS p ON p.plan_id = rs.plan_id
-JOIN sys.query_store_query AS q ON q.query_id = p.query_id
-JOIN sys.query_store_runtime_stats_interval AS i
-  ON i.runtime_stats_interval_id = rs.runtime_stats_interval_id
-WHERE i.start_time >= DATEADD(hour, -4, SYSDATETIMEOFFSET())
-GROUP BY q.query_id, p.plan_id
-ORDER BY avg_duration_ms DESC;
-```
-Query Store durations are stored in **microseconds**, so divide by 1,000 for milliseconds. The window is database-local and includes multiple plans; compare periods and workload mix before deciding a regression.
-
-### T6 — Azure SQL Database: recent utilization by resource category
-
-```sql
-SELECT TOP (60) end_time, avg_cpu_percent, avg_data_io_percent,
-       avg_log_write_percent, avg_memory_usage_percent
-FROM sys.dm_db_resource_stats
-ORDER BY end_time DESC;
-```
-Applies to **Azure SQL Database**. Check documented column support on the current service tier. Azure Monitor and `sys.resource_stats` provide broader history, depending on service and access.
-
-### T7 — Check database compatibility and Query Store operational mode
-
-```sql
-SELECT name, compatibility_level, is_read_committed_snapshot_on
-FROM sys.databases
-WHERE database_id = DB_ID();
-
-SELECT actual_state_desc, desired_state_desc, readonly_reason,
-       current_storage_size_mb, max_storage_size_mb
-FROM sys.database_query_store_options;
-```
-Check target version and whether a Query Store option is valid before relying on the result. Use `sys.database_scoped_configurations` to inspect OPPO/PSP settings when relevant.
-
-## Measurement worksheet (copy for each incident)
-
-| Evidence field | Before | After | Target / result |
-|---|---|---|---|
-| Environment, version, compatibility level |  |  |  |
-| Incident window and request mix |  |  |  |
-| Business transaction p50 / p95 / p99 |  |  |  |
-| SQL query duration / CPU / logical reads |  |  |  |
-| CPU utilization and active requests |  |  |  |
-| Blocking / deadlock rate |  |  |  |
-| Dominant waits over comparable interval |  |  |  |
-| Data / log I/O latency or saturation |  |  |  |
-| Tempdb pressure and memory grant spills |  |  |  |
-| Throughput, errors, timeout rate |  |  |  |
-| Azure tier / VM size / cost change |  |  |  |
-| Change approval, rollback test, owner |  |  |  |
-
-## Source material and technical verification
-
-These are official Microsoft Learn references for the methodology and platform-specific feature support. Their content can change; re-check before publication and after service updates.
-
-1. [Troubleshoot slow-running queries in SQL Server](https://learn.microsoft.com/en-us/troubleshoot/sql/database-engine/performance/troubleshoot-slow-running-queries)
-2. [Troubleshoot an entire SQL Server that appears slow](https://learn.microsoft.com/en-us/troubleshoot/sql/database-engine/performance/troubleshoot-entire-sqlserver-slow)
-3. [Understand and resolve blocking problems](https://learn.microsoft.com/en-us/troubleshoot/sql/database-engine/performance/understand-resolve-blocking)
-4. [Monitor performance with Query Store](https://learn.microsoft.com/en-us/sql/relational-databases/performance/monitoring-performance-by-using-the-query-store)
-5. [Use the system_health session](https://learn.microsoft.com/en-us/sql/relational-databases/extended-events/use-the-system-health-session)
-6. [Azure SQL: detect query performance bottlenecks](https://learn.microsoft.com/en-us/azure/azure-sql/database/identify-query-performance-issues)
-7. [SQL Server on Azure VMs: performance baseline](https://learn.microsoft.com/en-us/azure/azure-sql/virtual-machines/windows/performance-guidelines-best-practices-collect-baseline)
-8. [SQL Server on Azure VMs: storage best practices](https://learn.microsoft.com/en-us/azure/azure-sql/virtual-machines/windows/performance-guidelines-best-practices-storage)
-9. [Optional parameter plan optimization (OPPO)](https://learn.microsoft.com/en-us/sql/relational-databases/performance/optional-parameter-optimization)
-10. [Parameter sensitive plan optimization (PSP)](https://learn.microsoft.com/en-us/sql/relational-databases/performance/parameter-sensitive-plan-optimization)
-11. [Optimized locking](https://learn.microsoft.com/en-us/sql/relational-databases/performance/optimized-locking)
-12. [Intelligent Query Processing features and versions](https://learn.microsoft.com/en-us/sql/relational-databases/performance/intelligent-query-processing)
-13. [Memory grant feedback](https://learn.microsoft.com/en-us/sql/relational-databases/performance/intelligent-query-processing-memory-grant-feedback)
-14. [Azure SQL automatic tuning](https://learn.microsoft.com/en-us/azure/azure-sql/database/automatic-tuning-overview)
-
-## Editorial completion checklist for a production-ready book
-
-- [ ] Independently lab-test every T-SQL sample against the explicitly listed version/tier and required permissions.
-- [ ] Add real annotated execution plans and evidence screenshots; anonymize all production data.
-- [ ] For each case, include a safe lab, expected evidence, false-positive scenario, alternative root causes, and rollback script.
-- [ ] Add incident narratives derived from verified or synthetic examples, clearly marking synthetic cases.
-- [ ] Add Microsoft Learn footnotes or URLs per chapter and recheck changed cloud feature policies.
-- [ ] Include change-control and data-integrity procedures for every write/configuration action.
-- [ ] Validate KDP/EPUB link navigation and code formatting in the final edition.
-
----
-**End of draft resolution playbook — 100 of 100 cases.**
+### Case 095 — Dynamic 
