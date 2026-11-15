@@ -4322,6 +4322,743 @@ ORDER BY AvgDurationMS DESC;
 5. **Apply lasting correction.** Optimize large cold-start reads, compile-heavy queries and startup dependency patterns instead of indiscriminately clearing cache. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
 6. **Verify and close.** Test after a controlled restart in nonproduction and compare first-run, steady-state and storage metrics. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
 
+---
+# Case 007 — First Execution After Restart Is Much Slower
+
+
+
+---
+
+## 1. The 8:05 AM surprise — “It was fast yesterday!”
+
+It's Monday morning. Your infrastructure team finished planned maintenance at 7:30 AM. SQL Server started normally, the databases are online, and the application health checks are green.
+
+At 8:05 AM, the first finance user opens the Monthly Revenue dashboard. The page spins for 14 seconds.
+
+The support engineer calls:
+
+> “The dashboard is slow after the restart. But when I clicked Refresh, it came back in 400 milliseconds. I tried again—still fast. Should we restart SQL Server one more time?”
+
+That last suggestion deserves a polite smile and a firm **no**. Restarting again could recreate the exact condition we're trying to diagnose.
+
+A senior DBA asks three more useful questions:
+
+1. Was SQL Server actually restarted, or did the database fail over, resume from pause, or get a new application instance?
+2. Did the first request need to **compile** a plan, **read** data from storage, or both?
+3. How much of the delay happened inside SQL Server, and how much happened in the application or connection path?
+
+### Example incident — training data, not a production measurement
+
+| Observation | First execution | Later execution |
+|---|---:|---:|
+| Dashboard end-to-end time | 14.2 seconds | 0.42 seconds |
+| SQL execution time | 11.8 seconds | 0.35 seconds |
+| SQL compilation elapsed time | 2,100 ms | 0 ms (plan reused) |
+| Physical reads from an illustrative query | 38,000 pages | 0 pages |
+| Logical reads | 105,000 pages | 105,000 pages |
+| SQL Server CPU utilization | Moderate | Moderate |
+
+Why would logical reads stay the same while physical reads fall? Because the query may still need to access the same logical data pages; the later execution can find them already in SQL Server's buffer cache. **A warm cache reduces storage work; it does not automatically make an inefficient query efficient.**
+
+## 2. The simple explanation: SQL Server has more than one cache
+
+Imagine opening a restaurant after a long holiday. The kitchen team is back, but food supplies need to be brought from storage, equipment must warm up, and everyone must remember which station handles which order. Once operations are underway, the second customer often gets served more quickly.
+
+SQL Server has similar one-time costs, although the mechanisms are different:
+
+| Component | What it keeps | What may happen after a restart |
+|---|---|---|
+| **Buffer pool / data cache** | Database pages in memory | Queries may need additional reads from storage |
+| **Plan cache** | Compiled execution plans available for reuse | Queries may need to compile before execution |
+| **Application connection pool** | Reusable application connections | First requests may pay connection/login costs |
+| **Application caches / initialization** | Object mappings, configuration, compiled templates, tokens | The first API request may trigger setup work |
+| **Cloud compute state** | Service-tier-specific compute and memory state | Serverless resume and some failovers can add initial latency |
+
+**Important distinction:** A cold data cache and a cold plan cache are separate problems. A first-run delay may reflect both, only one, or neither. Server restart is not the only event that invalidates plans or evicts data pages.
+
+### What we're trying to decide
+
+- **Physical I/O dominated:** First run reads many pages from storage; second run has far fewer physical reads, but similar logical reads and plan shape.
+- **Compilation dominated:** First run spends significant time parsing/optimizing; subsequent runs reuse a plan. Storage reads need not be high.
+- **Plan changed:** After startup, SQL Server compiled a *different and worse* plan; the issue may persist rather than disappear after one use.
+- **Application dominated:** Server-side SQL stays fast, but the endpoint takes longer to connect, authenticate, initialize, fetch, or render.
+- **Resource congestion:** Many users simultaneously reconnect and run heavy startup queries, causing genuine contention.
+
+---
+
+## 3. Step 1 — Confirm what restarted and when
+
+Don't rely only on an email that says “the server restarted.” In hybrid and cloud systems, the OS, SQL Server process, database replica, and application service have separate lifecycles.
+
+### SQL Script 01 — Identify the environment
+
+```sql
+/*
+CASE 007 - SCRIPT 01
+PURPOSE: Record the current SQL environment and UTC time.
+SAFETY: Read-only.
+RUN ON: SQL Server, Azure VM, Managed Instance, Azure SQL Database.
+*/
+SELECT
+    SYSUTCDATETIME()                    AS CaptureTimeUTC,
+    DB_NAME()                           AS DatabaseName,
+    SERVERPROPERTY('ProductVersion')   AS ProductVersion,
+    SERVERPROPERTY('Edition')          AS Edition,
+    SERVERPROPERTY('EngineEdition')    AS EngineEdition;
+```
+
+`EngineEdition` helps distinguish Azure SQL Database (`5`) and Managed Instance (`8`) from ordinary Database Engine editions. This property does **not** tell you whether an ordinary SQL Server instance runs in your data center or on an Azure VM.
+
+### SQL Script 02 — Database Engine process start time
+
+```sql
+/*
+CASE 007 - SCRIPT 02
+PURPOSE: See when the SQL Server Database Engine process started.
+SAFETY: Read-only.
+RUN ON: SQL Server on-premises or Azure VM;
+        also use on Managed Instance where DMV visibility permits.
+DO NOT USE AS: A reliable Azure SQL Database logical-server restart clock.
+*/
+SELECT
+    SYSUTCDATETIME() AS CaptureTimeUTC,
+    sqlserver_start_time AS DatabaseEngineStartTime
+FROM sys.dm_os_sys_info;
+```
+
+**How to read it:** If the engine started at 07:32 and the first slow request was 08:05, a cold-cache hypothesis is reasonable. It is **not proven**: something else may also have changed. Compare SQL error logs, failover events, deployment telemetry, storage maintenance, and application restarts.
+
+**Managed-service caveat:** Azure SQL Database can fail over, move, or resume without an administrator-issued instance restart. Use Azure service, connection, and monitoring history to establish the actual event.
+
+### Write down the incident timeline
+
+| Event | Illustrative time (UTC) | Evidence source |
+|---|---|---|
+| Planned SQL process restart | 01:32 | SQL startup logs / platform logs |
+| Application instances available | 01:40 | Deployment and health telemetry |
+| First slow dashboard request | 02:05 | Application trace / correlation ID |
+| Second dashboard request fast | 02:06 | Application trace |
+| Database snapshot taken | 02:07 | Script 01 timestamp |
+
+Use **one common time zone**, preferably UTC, when comparing logs from SQL Server, Azure, application servers, and APM systems.
+
+---
+
+## 4. Step 2 — Capture SQL timing and page reads on first and second execution
+
+This is the heart of the case. We need the same query, the same parameter values, the same SET options, and the same environment. One test after an uncontrolled production restart is rarely enough to reach a confident conclusion.
+
+### SQL Script 03 — Repeat a representative read-only query
+
+```sql
+/*
+CASE 007 - SCRIPT 03
+PURPOSE: Compare compile time, CPU, elapsed time, and I/O.
+SAFETY: The SQL text below is SELECT-only, but it may be EXPENSIVE.
+RUN ON: Representative STAGING / test database, not peak production.
+
+SETUP:
+- Replace dbo.Orders with your actual table.
+- Replace CustomerID, OrderDate, OrderAmount as appropriate.
+- Use the SAME @CustomerId on each run.
+- Capture the SSMS Messages tab for each EXEC.
+- To measure a genuinely cold first run, use a controlled
+  nonproduction restart/failover test; don't flush caches.
+*/
+DECLARE @CustomerId int = 12345;
+
+SET STATISTICS IO ON;
+SET STATISTICS TIME ON;
+
+PRINT 'RUN 1: first representative execution';
+EXEC sys.sp_executesql
+    N'SELECT COUNT_BIG(*) AS OrdersCount,
+             SUM(OrderAmount) AS TotalAmount
+      FROM dbo.Orders
+      WHERE CustomerID = @CustomerId;',
+    N'@CustomerId int',
+    @CustomerId = @CustomerId;
+
+PRINT 'RUN 2: same parameter and statement';
+EXEC sys.sp_executesql
+    N'SELECT COUNT_BIG(*) AS OrdersCount,
+             SUM(OrderAmount) AS TotalAmount
+      FROM dbo.Orders
+      WHERE CustomerID = @CustomerId;',
+    N'@CustomerId int',
+    @CustomerId = @CustomerId;
+
+SET STATISTICS TIME OFF;
+SET STATISTICS IO OFF;
+```
+
+**What the Messages tab tells us:**
+
+- **`SQL Server parse and compile time`** — time spent preparing the statement for execution. Reused plans normally avoid significant recompilation costs.
+- **`SQL Server Execution Times`** — CPU and elapsed time for statement execution.
+- **`logical reads`** — pages accessed through the buffer pool, *not* the number of disk reads.
+- **`physical reads`** — pages read from storage by the query; do not overlook separate **`read-ahead reads`**, and for Azure SQL Hyperscale, page-server reads.
+
+### Example Messages output — simplified
+
+| Metric | Run 1 (cold) | Run 2 (warm) |
+|---|---:|---:|
+| Parse/compile elapsed | 2,100 ms | 0 ms |
+| SQL execution elapsed | 11,800 ms | 350 ms |
+| Logical reads | 105,000 | 105,000 |
+| Physical reads | 38,000 | 0 |
+| Read-ahead reads | 17,000 | 0 |
+
+These numbers are fictional. The actual result depends on plan choices, storage speed, memory, read-ahead, concurrent traffic, and Query Store/optimizer behavior.
+
+### Instructor's explanation
+
+I tell junior DBAs to imagine a warehouse worker looking for products. **Logical reads** are the warehouse shelves examined. **Physical reads** represent pages that must be fetched from external storage instead of already being available in memory.
+
+If run 1 and run 2 access roughly the same number of logical pages but run 1 incurs substantial physical I/O, we have evidence that cold data pages matter. If run 1 also shows a long compilation phase, a cold plan cache contributes too.
+
+**Important:** The exact number of physical reads in `STATISTICS IO` is not the entire storage-I/O story. Read-ahead and platform-specific page-server reads can also contribute; consider storage latency and waits before declaring the I/O layer at fault.
+
+---
+
+## 5. Step 3 — Use Query Store to establish the historical pattern
+
+The test script gives us immediate measurements. Query Store can show whether the same query's duration, CPU, and physical reads were worse in intervals around restart or failover.
+
+### SQL Script 04 — Confirm Query Store status
+
+```sql
+/*
+CASE 007 - SCRIPT 04
+PURPOSE: Verify the database has usable Query Store history.
+SAFETY: Read-only.
+RUN ON: SQL Server 2016+, Azure SQL Database, Managed Instance.
+*/
+SELECT
+    actual_state_desc,
+    desired_state_desc,
+    readonly_reason,
+    query_capture_mode_desc,
+    interval_length_minutes
+FROM sys.database_query_store_options;
+```
+
+If Query Store is off or has no relevant history, don't manufacture a before/after story from the plan cache. Plan cache entries are volatile, while Query Store retains **aggregated** history where captured. Query Store history does not, by itself, uniquely identify the first execution after startup.
+
+### SQL Script 05 — Find a Query Store ID for the slow statement
+
+```sql
+/*
+CASE 007 - SCRIPT 05
+PURPOSE: Search for the affected statement in Query Store.
+SAFETY: Read-only.
+RUN IN: The affected database.
+EDIT: Supply a distinctive fragment of the real query.
+NOTE: Multiple query IDs can use similar SQL text.
+*/
+DECLARE @TextFragment nvarchar(200) = N'%dbo.Orders%';
+
+SELECT TOP (30)
+    q.query_id,
+    q.query_hash,
+    LEFT(qt.query_sql_text, 500) AS StatementPreview
+FROM sys.query_store_query AS q
+JOIN sys.query_store_query_text AS qt
+    ON q.query_text_id = qt.query_text_id
+WHERE qt.query_sql_text LIKE @TextFragment
+ORDER BY q.query_id DESC;
+```
+
+Confirm the correct query with the application owner and execution window. Different SET options and compilation contexts can result in separate Query Store entries. The text may contain sensitive literals; follow your organization's data-handling policy when exporting output.
+
+### SQL Script 06 — Compare query duration and I/O by time window
+
+```sql
+/*
+CASE 007 - SCRIPT 06
+PURPOSE: Find intervals with slow runs or more physical reads.
+SAFETY: Read-only.
+RUN IN: A database with Query Store enabled.
+EDIT: Replace the illustrative query ID 1832.
+
+Query Store duration and CPU are in microseconds;
+convert them to milliseconds with /1000.0.
+Runtime stats are aggregated, NOT one row per execution.
+*/
+DECLARE @QueryId bigint = 1832;
+
+SELECT
+    i.start_time AS IntervalStart,
+    p.plan_id,
+    SUM(rs.count_executions) AS Executions,
+    CAST(SUM(rs.avg_duration * rs.count_executions)
+         / NULLIF(SUM(rs.count_executions), 0) / 1000.0
+         AS decimal(18,1)) AS AvgDuration_MS,
+    CAST(SUM(rs.avg_cpu_time * rs.count_executions)
+         / NULLIF(SUM(rs.count_executions), 0) / 1000.0
+         AS decimal(18,1)) AS AvgCPU_MS,
+    CAST(SUM(rs.avg_physical_io_reads * rs.count_executions)
+         / NULLIF(SUM(rs.count_executions), 0)
+         AS decimal(18,1)) AS AvgPhysicalReadPages,
+    MAX(rs.max_duration) / 1000.0 AS MaxDuration_MS
+FROM sys.query_store_plan AS p
+JOIN sys.query_store_runtime_stats AS rs
+    ON rs.plan_id = p.plan_id
+JOIN sys.query_store_runtime_stats_interval AS i
+    ON i.runtime_stats_interval_id = rs.runtime_stats_interval_id
+WHERE p.query_id = @QueryId
+  AND rs.execution_type = 0
+  AND i.start_time >= DATEADD(DAY, -2, SYSUTCDATETIME())
+GROUP BY i.start_time, p.plan_id
+ORDER BY i.start_time DESC, p.plan_id;
+```
+
+**How to interpret it:** If the interval just after restart shows longer durations, increased physical reads, and little change in CPU per execution, cold data may be involved. If the plan ID or logical reads changed, investigate a plan regression as well. If the interval includes multiple executions, the averages can hide a single very slow first run.
+
+---
+
+## 6. Step 4 — Inspect the plan cache without clearing it
+
+A common mistake is to assume that a plan is in the cache merely because the query ran before. Plans can be evicted or invalidated. Likewise, a plan with a recent creation time may have been recompiled long after the restart.
+
+### SQL Script 07 — Cached query compilation and recent execution clues
+
+```sql
+/*
+CASE 007 - SCRIPT 07
+PURPOSE: Inspect cached-plan age and last execution.
+SAFETY: Read-only.
+RUN ON: SQL Server on-premises, Azure VM, Managed Instance;
+        Azure SQL Database subject to database-level visibility.
+EDIT: Replace search fragment as required.
+
+CAUTION:
+- Plan cache is not persistent incident history.
+- Times in these DMV columns use server-local time.
+- This can scan metadata for many cached queries.
+*/
+SELECT TOP (20)
+    qs.creation_time AS PlanCompiledAt,
+    qs.last_execution_time AS LastExecutionAt,
+    qs.execution_count,
+    qs.plan_generation_num,
+    qs.last_physical_reads,
+    qs.last_logical_reads,
+    CAST(qs.last_worker_time / 1000.0
+         AS decimal(18,1)) AS LastCPU_MS,
+    CAST(qs.last_elapsed_time / 1000.0
+         AS decimal(18,1)) AS LastElapsed_MS,
+    LEFT(st.text, 400) AS CachedBatchPreview
+FROM sys.dm_exec_query_stats AS qs
+CROSS APPLY sys.dm_exec_sql_text(qs.sql_handle) AS st
+WHERE st.text LIKE N'%dbo.Orders%'
+ORDER BY qs.last_execution_time DESC;
+```
+
+**What this proves:** The plan's current cache entry has a compile time, recent execution counters, and per-execution stats. **What it does not prove:** Whether the previous plan was faster, whether the entire restart emptied every relevant cache, or whether a first-run slowdown came exclusively from compilation.
+
+If `last_physical_reads` is near zero now, that is consistent with a warm cache *for the most recent execution*—not proof about the earlier first execution. Capture snapshots during an approved restart test for stronger evidence.
+
+### SQL Script 08 — Check current database buffer-pool occupancy (optional)
+
+```sql
+/*
+CASE 007 - SCRIPT 08
+PURPOSE: See approximate data-cache occupancy for this database.
+SAFETY: Read-only, but scanning the buffer-descriptor DMV
+        can be expensive on very large memory systems.
+RUN ON: Conventional SQL Server on-premises / Azure VM,
+        when permitted and operationally appropriate.
+DO NOT PRESENT AS: A universal Azure SQL Database metric.
+*/
+SELECT
+    DB_NAME(database_id) AS DatabaseName,
+    COUNT_BIG(*) AS Cached8KBPages,
+    CAST(COUNT_BIG(*) * 8.0 / 1024.0
+         AS decimal(18,1)) AS CachedMB
+FROM sys.dm_os_buffer_descriptors
+WHERE database_id = DB_ID()
+GROUP BY database_id;
+```
+
+If cache occupancy grows during a controlled post-restart workload, that supports a warming hypothesis. A single snapshot does not establish the cache hit ratio or prove that the cache was cold earlier.
+
+---
+
+## 7. Step 5 — Confirm whether storage I/O is adding the missing time
+
+A cold cache forces the engine to fetch pages that are not already in the buffer pool. That can make the first execution slow, especially if the query reads large amounts of data or storage latency is high.
+
+### SQL Script 09 — File-level I/O latency snapshot
+
+```sql
+/*
+CASE 007 - SCRIPT 09
+PURPOSE: Review data-file read latency for the current DB.
+SAFETY: Read-only.
+RUN ON: SQL Server, Azure VM, Azure SQL Database,
+        Managed Instance, subject to permissions/visibility.
+
+IMPORTANT:
+These are CUMULATIVE counters. To study a particular
+incident, take two timestamped snapshots and compare deltas.
+*/
+SELECT
+    SYSUTCDATETIME() AS CapturedUTC,
+    df.name AS LogicalFileName,
+    df.type_desc AS FileType,
+    vfs.num_of_reads,
+    vfs.io_stall_read_ms,
+    CAST(vfs.io_stall_read_ms * 1.0
+        / NULLIF(vfs.num_of_reads, 0)
+        AS decimal(18,2)) AS AvgReadLatencyMS_SinceReset,
+    vfs.num_of_bytes_read
+FROM sys.dm_io_virtual_file_stats(DB_ID(), NULL) AS vfs
+JOIN sys.database_files AS df
+    ON df.file_id = vfs.file_id
+ORDER BY AvgReadLatencyMS_SinceReset DESC;
+```
+
+**Reading the result:** Large read latencies may deserve investigation, but these figures span the counter lifetime. A 30-second sample containing the actual cold query, supplemented by Azure Monitor or operating-system storage metrics, is more useful than a lifetime average. For Azure SQL Hyperscale, some cold reads may involve page-server behavior not fully captured by a simplistic local-disk explanation.
+
+### SQL Script 10 — Check currently waiting requests
+
+```sql
+/*
+CASE 007 - SCRIPT 10
+PURPOSE: Check whether the observed query is waiting on I/O,
+         locks, memory, or CPU scheduling during slow startup.
+SAFETY: Read-only.
+RUN ON: SQL Server / VM / Managed Instance; Azure SQL Database
+        provides restricted database-scope visibility.
+*/
+SELECT TOP (25)
+    r.session_id,
+    r.status,
+    r.wait_type,
+    r.wait_time AS WaitTimeMS,
+    r.blocking_session_id,
+    r.cpu_time AS CPUTimeMS,
+    r.total_elapsed_time AS ElapsedMS,
+    r.reads AS PhysicalReadCount,
+    r.logical_reads AS LogicalReadCount
+FROM sys.dm_exec_requests AS r
+WHERE r.session_id <> @@SPID
+ORDER BY r.total_elapsed_time DESC;
+```
+
+An I/O-related wait can provide a clue, but it is not a standalone root-cause diagnosis. Sampling an active request may miss a wait that occurred only during its first few seconds. Use Query Store, Extended Events where already configured, storage telemetry, and repeatable tests to build a coherent explanation.
+
+---
+
+## 8. Step 6 — Check startup storms, jobs, and the application
+
+Sometimes what looks like an empty-cache penalty is really a queue of simultaneous startup work. After a maintenance window, web services reconnect, scheduled reports restart, and dozens of application instances issue the same initial queries.
+
+### SQL Script 11 — Look for currently running SQL Agent jobs
+
+```sql
+/*
+CASE 007 - SCRIPT 11
+PURPOSE: Check whether scheduled SQL Agent work overlaps startup.
+SAFETY: Read-only.
+RUN ON: SQL Server on-premises, Azure VM,
+        or SQL Agent-capable Managed Instance.
+NOT FOR: Azure SQL Database.
+REQUIRES: Suitable msdb visibility.
+*/
+SELECT
+    j.name AS JobName,
+    a.start_execution_date,
+    a.last_executed_step_id
+FROM msdb.dbo.sysjobactivity AS a
+JOIN msdb.dbo.sysjobs AS j
+    ON j.job_id = a.job_id
+WHERE a.session_id = (
+    SELECT MAX(session_id)
+    FROM msdb.dbo.syssessions
+)
+AND a.start_execution_date IS NOT NULL
+AND a.stop_execution_date IS NULL
+ORDER BY a.start_execution_date;
+```
+
+Also compare application telemetry:
+
+| Application measurement | Why it matters |
+|---|---|
+| Connection acquisition and login | Connection pools and authentication can incur startup costs |
+| SQL command duration | Helps distinguish engine time from endpoint time |
+| Time to first row / time to consume all rows | Reveals slow fetching or client processing |
+| Cache population and startup hooks | First-use work may happen outside SQL Server |
+| Request p50, p95, p99 and concurrency | Exposes tail latency and cold-start storms |
+
+**Field note:** Don't ask a developer to “run it in SSMS” and assume it is an equivalent reproduction. Check identical parameters, SET options, payload size, row consumption, and application host conditions.
+
+---
+
+## 9. Azure SQL Database: do not confuse cold buffer pages with serverless resume
+
+Azure SQL Database, especially the serverless compute tier, introduces another possibility: the database might have been paused during inactivity and must resume before accepting normal traffic. That can manifest as a connection delay or transient connection error, not merely a slow SQL execution.
+
+### SQL Script 12 — Recent Azure SQL Database resource pressure
+
+```sql
+/*
+CASE 007 - SCRIPT 12
+PURPOSE: Inspect recent resource-limit pressure.
+SAFETY: Read-only.
+RUN ON: Azure SQL Database only.
+NOT FOR: Azure SQL Managed Instance.
+
+A paused database can't be queried until it resumes.
+This view does not measure application connection retry time.
+*/
+SELECT TOP (30)
+    end_time,
+    avg_cpu_percent,
+    avg_data_io_percent,
+    avg_log_write_percent,
+    max_worker_percent
+FROM sys.dm_db_resource_stats
+ORDER BY end_time DESC;
+```
+
+**Interpretation:** Resource saturation *after* the database is connected can make early work slow, but these readings do not establish how long the initial resume or retry took. Inspect Azure resource monitoring and connection-failure logs to distinguish platform resume from actual SQL query execution.
+
+For Managed Instance, use applicable instance-level resource monitoring (including `sys.server_resource_stats` when available), not `sys.dm_db_resource_stats` as though the platforms were identical.
+
+### A safe Azure action
+
+If a business-critical application is affected by serverless pause/resume latency, evaluate **its configured auto-pause policy**, minimum compute, and application retry logic with the application owner. Keeping compute available may improve first-use responsiveness but changes cost. Don't turn off auto-pause without measuring the need and the budget effect.
+
+---
+
+## 10. Step 7 — Select the right resolution, not the most dramatic one
+
+| Evidence | Likely cause | Safe mitigation | Durable fix |
+|---|---|---|---|
+| First run high physical/read-ahead I/O; later low | Cold data pages | Low-rate, approved normal read-only requests for critical workflows | Reduce scanned data; optimize access path; assess storage latency |
+| First run long compile; reads similar | One-time compilation | Stage critical read-only requests in a controlled post-restart test | Simplify excessive compile complexity; improve stable plan reuse |
+| New plan has higher logical reads every time | Plan regression | Consider a tested, approved prior plan if suitable | Tune SQL/statistics/indexes; evaluate parameter sensitivity |
+| SQL duration fast, HTTP duration slow | App or connection startup | Gradual traffic ramp and coordinated app warm-up | Fix connection/caching initialization and retries |
+| Many simultaneous expensive first requests | Startup workload storm | Stagger scheduled and application startup traffic | Rate-limit/resequence initialization; optimize heavy consumers |
+| Azure serverless first connection retries | Paused compute | Approved change to readiness / retry behavior | Review auto-pause/compute tradeoffs and resilience |
+
+### Example permanent SQL improvement — reduce unnecessary cold reads
+
+Suppose the dashboard query reads every order and applies a function to the date filter. It may scan a very large history each time the cache is cold.
+
+**Less desirable candidate:**
+
+```sql
+/* TRAINING EXAMPLE: dbo.Orders schema is illustrative. */
+DECLARE @ReportDay date = '2026-11-15';
+
+SELECT COUNT_BIG(*) AS OrdersCount
+FROM dbo.Orders
+WHERE CONVERT(varchar(10), OrderDate, 120)
+      = CONVERT(varchar(10), @ReportDay, 120);
+```
+
+**Candidate rewrite for staging validation:**
+
+```sql
+/*
+Keep the indexed column as a raw range predicate.
+Compare result correctness, plan, reads, writes, and latency.
+*/
+DECLARE @ReportDay date = '2026-11-15';
+
+SELECT COUNT_BIG(*) AS OrdersCount
+FROM dbo.Orders
+WHERE OrderDate >= @ReportDay
+  AND OrderDate < DATEADD(DAY, 1, @ReportDay);
+```
+
+This candidate may use an index on `OrderDate` efficiently if the index and selectivity support it. A rewrite alone does not guarantee a seek or faster performance. Confirm that date/time-zone interpretation and returned totals remain correct.
+
+### Optional targeted index — disabled by default
+
+```sql
+/*
+OPTIONAL CHANGE EXAMPLE — DO NOT RUN AS IS IN PRODUCTION.
+Only after workload testing, index-design review,
+write-impact measurement, and change approval.
+
+CREATE INDEX IX_Orders_OrderDate
+ON dbo.Orders (OrderDate);
+
+Rollback must be change-controlled as well.
+*/
+```
+
+### Do not “fix” cold cache by clearing more cache
+
+Avoid these as troubleshooting shortcuts on production systems:
+
+- `DBCC FREEPROCCACHE` — can force widespread recompilation.
+- `DBCC DROPCLEANBUFFERS` — can manufacture additional physical I/O.
+- Unplanned SQL Server restarts — erase volatile evidence and recreate cold-start load.
+- Forced cache warming with enormous table scans — can saturate storage and displace useful pages.
+- Blanket `OPTION (RECOMPILE)` — may increase repeated compilation overhead rather than fix startup delay.
+
+When a controlled cache experiment is necessary, use an **isolated nonproduction environment** with the correct approvals, not a shared production server.
+
+---
+
+## 11. Step 8 — Warm critical paths safely, if justified
+
+Warm-up is an *operational mitigation*, not a substitute for efficient SQL. The safest warm-up uses ordinary, idempotent read-only requests that represent actual business use, at a controlled rate.
+
+**Example restart-day procedure:**
+
+1. Bring up the database and confirm the service's normal health state.
+2. Keep business traffic at an agreed controlled ramp level.
+3. Execute a small approved list of **read-only** application endpoints through the normal application path, using representative safe parameters.
+4. Record connection time, query time, physical I/O, and endpoint p95 while traffic increases gradually.
+5. Stop or reduce warm-up if storage queues, CPU, worker pressure, or application errors rise unexpectedly.
+6. Hand over to normal business traffic and continue monitoring.
+
+**Why through the application?** A SQL-only warm-up may fill pages and cache plans but still miss application startup work, such as authentication, service discovery, and data serialization.
+
+**Do not warm up** payment posting, order submission, emails, external API actions, financial settlement, or other side-effecting operations merely to make a dashboard start faster.
+
+---
+
+## 12. Verification — Measure the first request as well as steady-state performance
+
+A warm second request is not enough. The business complaint concerns the **first** request after a known event.
+
+### Illustrative benchmark
+
+| Metric | Before improvement: first | After improvement: first | Steady state after |
+|---|---:|---:|---:|
+| SQL elapsed | 11.8 s | 1.7 s | 0.35 s |
+| SQL compile elapsed | 2.1 s | 0.45 s | near 0 s |
+| Physical + read-ahead pages | 55,000 | 9,000 | 0–small |
+| Logical pages | 105,000 | 14,000 | 14,000 |
+| App p95 first-use | 14.2 s | 2.1 s | 0.42 s |
+
+*Fictional numbers demonstrating how a useful validation table might look. No improvement is guaranteed.*
+
+The example permanent fix reduces both initial and repeat workload, not merely hiding the problem by warming data.
+
+### Correct controlled-restart test (nonproduction)
+
+- **Before test:** Record current query plans, workload, row counts, indexes, parameters, hardware/service tier, and application build.
+- **First restart test:** Restart only the approved test system, run one representative end-to-end request, and capture compile, I/O, waits, and app latency.
+- **Warm test:** Run the identical request two or three more times without changing parameters or environment.
+- **Change one variable:** Apply the candidate SQL/index/application fix, then repeat the test with equivalent data and a comparable environment.
+- **Check other workloads:** Include reads, writes, concurrency, background processing, and correctness—not only the dashboard.
+- **Production acceptance:** Where possible, observe the next planned maintenance or failover; compare first-run and steady-state metrics with the agreed baseline.
+
+> **Do not claim to reproduce a cold start by running the query twice on an already warm production server.** Both runs can be warm; the difference you're trying to measure may have already disappeared.
+
+---
+
+## 13. DBA quick diagnosis — Result → meaning → next action
+
+| What you find | What it suggests | What to check next |
+|---|---|---|
+| First run has far more physical I/O, same logical reads | Cold data cache | Storage latency, read-ahead, scan footprint |
+| First run has long compile, minimal physical I/O | Cold plan cache / expensive compilation | Compile time, cache reuse, plan complexity |
+| First and second runs both slow, many logical reads | Inefficient query or plan | Actual plan, indexing, statistics, filters |
+| Query Store shows a different plan after restart | Potential plan regression | Parameter values, estimates, CPU, reads |
+| Server execution fast but app request slow | External startup/fetch delay | Connection pool, app traces, retries |
+| First rush of users creates high waits | Startup concurrency storm | Jobs, worker limits, blocking, traffic ramp |
+| Azure serverless first request gets a transient error | Pause/resume behavior | Connection retries, Azure telemetry, pricing choice |
+
+---
+
+## 14. A realistic closing conversation
+
+By 9:30 AM, the DBA has compared one controlled first run with repeated warm executions in staging. The report query did two expensive things: it used a poor filtering pattern that read far more data than required, and it needed a relatively costly initial compilation.
+
+The DBA doesn't try to “keep memory hot forever.” Instead, the team improves the date filter, validates a suitable index, and changes the application deployment checklist to include a limited read-only readiness test.
+
+The next morning, the support engineer asks:
+
+> “So was SQL Server broken after the restart?”
+
+You reply:
+
+> “No. We were asking SQL Server to do too much work before breakfast. We reduced the work, measured the first request, and confirmed the application no longer surprises users.”
+
+The important lesson is that **a repeat execution can be fast for the wrong reason**: its data and plan may already be cached. A lasting fix should perform acceptably when caches are cold *and* when they are warm.
+
+---
+
+## 15. Production incident closure checklist
+
+- [ ] Confirmed whether the event was a service restart, failover, database resume, or application restart.
+- [ ] Recorded incident time and all comparison timestamps in a common time zone.
+- [ ] Captured identical parameter values and connection settings for test runs.
+- [ ] Measured first-run versus later-run compile CPU/elapsed time.
+- [ ] Compared logical, physical, read-ahead, and platform-specific page-server reads where applicable.
+- [ ] Reviewed Query Store plans, historical intervals, and their capture limitations.
+- [ ] Compared file I/O latency over the incident window rather than trusting lifetime averages.
+- [ ] Checked connection pooling, initialization, retries, and application fetch time.
+- [ ] Documented temporary mitigation, approval, owner, and rollback conditions.
+- [ ] Validated permanent change on equivalent data, including read and write regressions.
+- [ ] Tested first-use latency after a controlled nonproduction restart.
+- [ ] Confirmed acceptable p95 and error rates under representative concurrency.
+- [ ] Set alert thresholds and assigned a post-maintenance monitoring owner.
+
+## 16. Hands-on DBA lab — A cold-versus-warm comparison
+
+**Objective:** Demonstrate why a query may run slower after a restart, then test an optimization without clearing production caches.
+
+**Environment:** Isolated test SQL Server or approved test Azure deployment, representative database, SSMS or compatible SQL editor, Query Store enabled where available, application tracing if possible.
+
+**Lab A: Establish a baseline.** Select a reporting query on a sufficiently large test dataset. Capture actual plan, logical reads, and elapsed/CPU time over several runs. Save the results in a comparison worksheet.
+
+**Lab B: Reproduce cold start safely.** Use an approved, scheduled restart in the isolated test environment. Execute the same statement and parameters, collecting the first-run Messages output. Repeat twice and compare. Do **not** clear production caches.
+
+**Lab C: Classify the cause.** Estimate how much of the slowdown belongs to compilation, physical/read-ahead I/O, SQL waits, application initialization, and network/fetch time. If data is ambiguous, record the uncertainty instead of guessing.
+
+**Lab D: Improve the cause.** Test one narrow candidate—an index-supported predicate, simpler query, stable plan strategy, or controlled application startup. Preserve the original query for rollback and validate output equivalence.
+
+**Lab E: Re-test and explain.** Repeat an equivalent controlled restart experiment. Present the before/after table and explain to a teammate why the change improved **first-use performance**, not just a warm subsequent execution.
+
+### Instructor's micro-challenge
+
+A query shows the following values:
+
+- **First run:** 7,500 ms elapsed, 200 ms CPU, 28,000 physical reads, 75,000 logical reads.
+- **Second run:** 330 ms elapsed, 180 ms CPU, 0 physical reads, 75,000 logical reads.
+
+**Question:** Is this primarily a CPU or cold-data/I/O problem?
+
+**Answer:** The evidence points toward cold data/I/O as a major contributor: CPU time and logical reads are similar, while physical reads and elapsed time change dramatically. Confirm storage latency, read-ahead activity, and the true application path before closing the incident. The query may still benefit from reducing its high logical-read footprint.
+
+---
+
+## One-page emergency DBA quick-fix card
+
+**Symptom:** The first query or application request after restart is very slow, then repeated executions are fast.
+
+**Do this first:**
+
+1. Identify exactly what restarted or resumed and correlate the timeline.
+2. Capture the same query/parameters on first and subsequent runs in a controlled environment (`SET STATISTICS IO, TIME`).
+3. **High physical/read-ahead I/O first run?** Investigate cold pages, query scan footprint, and storage.
+4. **High compilation time first run?** Investigate plan reuse, compile complexity, and plan changes.
+5. **SQL fast but app slow?** Investigate connection establishment, retry logic, and application initialization.
+6. Optimize the true bottleneck; use safe, limited read-only warm-up only when justified.
+7. Re-test first-run *and* steady-state performance after an approved nonproduction restart.
+
+**Never use automatic production restarts or cache-clearing commands as your default diagnostic technique.**
+
+**Senior DBA field note:** A query that's fast on its second run has told you only half the story. Your job is to understand what the first run had to pay for.
+
+---
+
+*Editorial status: Professional training-chapter draft. Sample schema names, permissions, environment details, and performance measurements must be adapted and lab-tested before production use. No standalone Microsoft Learn references section, as requested for this book series.*
+
+
+---
+
 <a id="case-008"></a>
 ### Case 008 — Deep Pagination Gets Slower on Later Pages
 
