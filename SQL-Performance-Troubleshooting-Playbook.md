@@ -1256,19 +1256,7 @@ A seasoned DBA is not the person who knows the most magic commands. It's the per
 5. **Apply lasting correction.** Parameterize calls correctly, align types, resolve plan differences and optimize client-side row processing. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
 6. **Verify and close.** Compare end-to-end and server-only p95 latency with the same payload and user concurrency. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
 
-<a id="case-004"></a>
-### Case 004 — Intermittent Slowdowns During Peak Business Hours
 
-**Observed symptom:** Latency spikes at peak load.  
-**Primary starting evidence:** Correlate resource metrics, waits and concurrency.  
-**Applies to:** `ALL` · **Reader-demand estimate:** `VH`
-
-1. **Confirm and scope.** Confirm the reported behavior (“Latency spikes at peak load”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
-2. **Collect evidence.** Overlay Query Store runtime windows with CPU, log throughput, blocking, batch requests and scheduled jobs.
-3. **Isolate root cause.** Reproduce peak concurrency in staging, checking if latency tracks saturation, lock queues or plan changes.
-4. **Mitigate safely.** Reschedule noncritical batch jobs or rate-limit peak callers if approved. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
-5. **Apply lasting correction.** Tune top resource consumers, shorten transactions, add capacity only if measured contention remains. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
-6. **Verify and close.** Compare peak-hour p95 latency, queue depth, throughput and resource headroom on equivalent business days. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
 
 ---
 
@@ -1864,6 +1852,745 @@ If the answer is no, you are comparing two different experiments. The job of a D
 
 ---
 
+<a id="case-004"></a>
+### Case 004 — Intermittent Slowdowns During Peak Business Hours
+
+**Observed symptom:** Latency spikes at peak load.  
+**Primary starting evidence:** Correlate resource metrics, waits and concurrency.  
+**Applies to:** `ALL` · **Reader-demand estimate:** `VH`
+
+1. **Confirm and scope.** Confirm the reported behavior (“Latency spikes at peak load”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Overlay Query Store runtime windows with CPU, log throughput, blocking, batch requests and scheduled jobs.
+3. **Isolate root cause.** Reproduce peak concurrency in staging, checking if latency tracks saturation, lock queues or plan changes.
+4. **Mitigate safely.** Reschedule noncritical batch jobs or rate-limit peak callers if approved. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Tune top resource consumers, shorten transactions, add capacity only if measured contention remains. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Compare peak-hour p95 latency, queue depth, throughput and resource headroom on equivalent business days. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+---
+
+# Case 004 — Intermittent Slowdowns During Peak Business Hours
+
+> **Our golden rule:** A server that is fast at 8 AM and painfully slow at 10 AM is telling us something. Find out what changed at 10 AM before changing server settings.
+
+---
+
+## 1. The 10:00 AM mystery: the database that only misbehaves during business hours
+
+It's Monday morning. Your dashboard looks excellent at 8:30 AM. Order entry takes less than a quarter of a second, CPU looks comfortable, and nobody has opened a support ticket. Even the coffee seems cooperative.
+
+At 10:07 AM the application lead calls:
+
+> “The order screen keeps freezing between 10 and 11 every morning. It works again by lunchtime. Can you please increase SQL Server memory?”
+
+This is where an experienced DBA resists the temptation to become a hardware salesperson.
+
+**The important question is:** What happens at 10:00 AM that does not happen at 8:30 AM?
+
+Is the application receiving four times as many requests? Did a reporting job start? Are users waiting behind a transaction? Did Azure SQL reach a service-tier limit? Or did the application pool run out of available connections?
+
+### Our fictional incident record
+
+| Measurement | 8:30–9:00 AM (healthy) | 10:00–10:30 AM (slow) |
+|---|---:|---:|
+| Order-entry p95 latency | 240 ms | 7.2 sec |
+| API requests per minute | 680 | 2,850 |
+| Concurrent active SQL requests | 16 | 128 |
+| SQL Server CPU | 38% | 56% |
+| Requests blocked on locks | 0–2 | 53 |
+| Business-user complaints | None | Repeated timeouts |
+
+*Numbers in this chapter are illustrative training data, not a real customer incident.*
+
+Notice the surprise: CPU is not close to 100%. Yet users are waiting seconds. We have evidence of a **concurrency and waiting problem**, not necessarily insufficient CPU.
+
+**Field note from the DBA trenches:** A bottleneck does not need to reach 100% CPU to wreck response times. If 50 requests queue behind one long transaction, those 50 users will still insist the entire database is slow.
+
+---
+
+## 2. The basic idea: throughput, concurrency, and waiting
+
+Three concepts make peak-hour incidents easier to understand:
+
+- **Throughput:** How much useful work completes per second or minute—orders, API requests, or SQL batches.
+- **Concurrency:** How many operations are active or competing for resources at the same time.
+- **Latency:** How long an individual operation takes from the user's point of view. Prefer application **p95** latency to one lucky test in SSMS.
+
+A query that takes 100 ms with five users might take several seconds with 500 users. Not because its SQL text suddenly changed, but because those sessions compete for CPU, workers, locks, storage, memory grants, network capacity, and log throughput.
+
+Two kinds of pressure are common:
+
+1. **Saturation:** CPU, I/O, log writes, or worker capacity approaches a limit. New work queues behind the limit.
+2. **Contention:** Sessions wait on shared resources such as locks or hot pages. Even moderate CPU can accompany terrible latency.
+
+The DBA's job is to tell the two apart using evidence collected **during the same peak window**.
+
+### Our six-stage action plan
+
+1. **Confirm and scope** the exact peak interval and affected transactions.
+2. **Collect evidence** from Query Store, live waits, resource monitors, application telemetry, and jobs.
+3. **Isolate root cause** with correlation and a controlled concurrency test.
+4. **Mitigate safely** with an approved reversible operational change.
+5. **Apply lasting correction** to the specific bottleneck.
+6. **Verify and close** during a comparable business peak, not only at midnight.
+
+---
+
+## 3. Step 1 — Put every measurement on the same clock
+
+The first task is not a clever tuning trick. It is agreeing on **time**.
+
+The application team may say “10:00 AM,” the Azure portal may show UTC, SQL Agent job history may use server-local time, and Query Store interval columns contain a time-zone offset. Correlating these without conversion produces impressive-looking, completely misleading charts.
+
+**Ask support for:** affected endpoint and business action; timezone; exact incident start/end; p50/p95 latency; completed requests per minute; timed-out requests; deployment and job timelines; user or tenant cohort; typical request payload; and a healthy comparison window.
+
+### SQL Script 01 — Identify the environment and capture time
+
+**Run on:** All listed SQL platforms. **Safety:** Read-only.
+
+```sql
+/*
+CASE 004 - SCRIPT 01
+PURPOSE: Capture a common UTC timestamp and identify the engine.
+RUN ON: SQL Server / Azure VM / Azure SQL DB / Managed Instance.
+SAFETY: READ ONLY.
+
+ENGINE EDITION QUICK GUIDE:
+  5 = Azure SQL Database
+  8 = Azure SQL Managed Instance
+  Other values: Consult edition; these cannot, by themselves,
+  tell on-premises SQL Server from SQL Server on an Azure VM.
+*/
+SELECT
+    SYSUTCDATETIME() AS CaptureTimeUTC,
+    SYSDATETIMEOFFSET() AS ServerLocalTimeWithOffset,
+    DB_NAME() AS DatabaseName,
+    SERVERPROPERTY('ProductVersion') AS ProductVersion,
+    SERVERPROPERTY('Edition') AS Edition,
+    SERVERPROPERTY('EngineEdition') AS EngineEdition;
+```
+
+**What should you learn?** Save the UTC capture time alongside every snapshot, and identify which SQL monitoring features are supported on this platform.
+
+**Watch out:** This query shows the clock and platform; it does not identify a performance problem.
+
+---
+
+## 4. Step 2 — Check whether Query Store can tell us what changed
+
+Query Store is extremely useful for intermittent incidents because the slow query may be gone by the time the DBA logs in. Query Store groups execution statistics into intervals; it can help us compare business-hour versus quiet-hour behavior. It is *not* a raw trace of every individual request, and its average duration is **not** the application's p95.
+
+### SQL Script 02 — Check Query Store settings
+
+**Run on:** SQL Server 2017+ with Query Store, Azure SQL Database, or Managed Instance. **Safety:** Read-only.
+
+```sql
+/*
+CASE 004 - SCRIPT 02
+PURPOSE: Confirm Query Store is available and recording data.
+RUN IN: The affected user database.
+SAFETY: READ ONLY.
+
+If Query Store is OFF, READ_ONLY, or full, do not assume
+missing performance history proves there was no incident.
+*/
+SELECT
+    desired_state_desc,
+    actual_state_desc,
+    readonly_reason,
+    current_storage_size_mb,
+    max_storage_size_mb,
+    interval_length_minutes,
+    query_capture_mode_desc,
+    wait_stats_capture_mode_desc
+FROM sys.database_query_store_options;
+```
+
+**How to interpret:** `READ_WRITE` usually indicates normal collection; `READ_ONLY` means data might no longer be captured. Check retention and storage policies before making changes. If Query Store was not collecting, use Azure Monitor, your APM tool, and any existing monitoring repository rather than enabling new instrumentation blindly in a peak incident.
+
+### SQL Script 03 — See the shape of peak-hour query durations
+
+**Run on:** Platforms supporting Query Store. **Safety:** Read-only.
+
+```sql
+/*
+CASE 004 - SCRIPT 03
+PURPOSE: Compare workload duration, CPU and execution counts
+         across Query Store time intervals in the last 24h.
+RUN IN: Affected database. Requires Query Store read access.
+SAFETY: READ ONLY.
+
+IMPORTANT:
+ - Query Store duration/CPU are in MICROSECONDS.
+ - This aggregates captured, successfully completed executions.
+ - It is NOT end-to-end app p95 or total server throughput.
+ - Query Store capture mode can omit some queries.
+ - Current interval may still be receiving updates.
+*/
+SELECT
+    i.start_time AS IntervalStartUTC,
+    i.end_time AS IntervalEndUTC,
+    SUM(rs.count_executions) AS CapturedExecutions,
+    CAST(
+        SUM(rs.avg_duration * rs.count_executions)
+        / NULLIF(SUM(rs.count_executions), 0) / 1000.0
+        AS decimal(18, 2)
+    ) AS WeightedAvgDurationMS,
+    CAST(
+        SUM(rs.avg_cpu_time * rs.count_executions)
+        / NULLIF(SUM(rs.count_executions), 0) / 1000.0
+        AS decimal(18, 2)
+    ) AS WeightedAvgCPU_MS
+FROM sys.query_store_runtime_stats AS rs
+JOIN sys.query_store_runtime_stats_interval AS i
+  ON i.runtime_stats_interval_id = rs.runtime_stats_interval_id
+WHERE rs.execution_type = 0
+  AND i.start_time >= DATEADD(HOUR, -24, SYSUTCDATETIME())
+GROUP BY i.start_time, i.end_time
+ORDER BY i.start_time DESC;
+```
+
+**Illustrative output:**
+
+| Interval (UTC) | Captured executions | Avg duration | Avg CPU |
+|---|---:|---:|---:|
+| 03:00–03:15 | 5,800 | 145 ms | 82 ms |
+| 04:00–04:15 | 11,400 | 3,700 ms | 95 ms |
+| 06:00–06:15 | 6,100 | 160 ms | 89 ms |
+
+If duration goes up dramatically while CPU per query stays similar, many queries may be *waiting* instead of executing expensive work. But do not conclude that from averages alone: query mix can change. Compare named business queries and Query Store wait categories next.
+
+**Practical interpretation:** “The database works normally before and after the rush, but during the rush the same business requests wait.” That's a much stronger hypothesis than “perhaps we need another CPU.”
+
+---
+
+## 5. Step 3 — Find the expensive queries during the actual incident window
+
+We don't want the biggest query from last week. We want the statements that mattered **during the peak**, including statements whose execution plans changed.
+
+### SQL Script 04 — Find top resource consumers in a chosen peak window
+
+**Run on:** Query Store-capable platforms. **Safety:** Read-only.
+
+```sql
+/*
+CASE 004 - SCRIPT 04
+PURPOSE: Find high-CPU / high-duration queries during a peak.
+RUN IN: Affected database; Query Store must contain this window.
+SAFETY: READ ONLY.
+
+EDIT BOTH UTC TIME VALUES to match your incident.
+Intervals that overlap the window are included in full;
+this is an interval approximation, not per-execution timing.
+*/
+DECLARE @PeakFromUTC datetimeoffset = '2026-11-12T04:00:00+00:00';
+DECLARE @PeakToUTC   datetimeoffset = '2026-11-12T05:00:00+00:00';
+
+SELECT TOP (20)
+    q.query_id,
+    p.plan_id,
+    SUM(rs.count_executions) AS Executions,
+    CAST(SUM(rs.avg_cpu_time * rs.count_executions)
+         / 1000.0 AS decimal(19, 1)) AS TotalCPU_MS,
+    CAST(SUM(rs.avg_duration * rs.count_executions)
+         / NULLIF(SUM(rs.count_executions), 0) / 1000.0
+         AS decimal(18, 1)) AS AvgDuration_MS,
+    CAST(SUM(rs.avg_logical_io_reads * rs.count_executions)
+         / NULLIF(SUM(rs.count_executions), 0)
+         AS decimal(18, 1)) AS AvgLogicalReads,
+    MIN(CAST(qt.query_sql_text AS nvarchar(500))) AS SQLSample
+FROM sys.query_store_query AS q
+JOIN sys.query_store_query_text AS qt
+  ON qt.query_text_id = q.query_text_id
+JOIN sys.query_store_plan AS p
+  ON p.query_id = q.query_id
+JOIN sys.query_store_runtime_stats AS rs
+  ON rs.plan_id = p.plan_id
+JOIN sys.query_store_runtime_stats_interval AS i
+  ON i.runtime_stats_interval_id = rs.runtime_stats_interval_id
+WHERE rs.execution_type = 0
+  AND i.start_time < @PeakToUTC
+  AND i.end_time > @PeakFromUTC
+GROUP BY q.query_id, p.plan_id
+ORDER BY TotalCPU_MS DESC;
+```
+
+**What are we looking for?** A stored procedure suddenly executed thousands of times, a single large scan dominating CPU, or an otherwise familiar query whose duration increased while its plan or parameters changed. If no relevant query appears, investigate uncaptured statements, aborted executions, client-side waits, and non-query resource consumers.
+
+**Field note:** A query can become the top CPU consumer *because* traffic increased. That's an important workload finding, but it does not automatically mean the query has a new bad plan.
+
+---
+
+## 6. Step 4 — Ask Query Store what those queries were waiting for
+
+A busy server isn't always CPU-bound. Think of a crowded bank: the customers may be queued behind one teller, even while the rest of the building's lights and computers are working fine.
+
+### SQL Script 05 — Query-level wait categories during the peak
+
+**Run on:** Query Store installations collecting wait statistics. **Safety:** Read-only.
+
+```sql
+/*
+CASE 004 - SCRIPT 05
+PURPOSE: Rank Query Store WAIT CATEGORIES during the peak.
+RUN IN: The affected database.
+SAFETY: READ ONLY.
+
+EDIT the UTC dates. Query Store must capture wait statistics.
+One category combines multiple individual wait types.
+*/
+DECLARE @PeakFromUTC datetimeoffset = '2026-11-12T04:00:00+00:00';
+DECLARE @PeakToUTC   datetimeoffset = '2026-11-12T05:00:00+00:00';
+
+SELECT TOP (20)
+    q.query_id,
+    ws.wait_category_desc,
+    CAST(SUM(ws.total_query_wait_time_ms)
+         AS decimal(19, 0)) AS TotalWaitMS
+FROM sys.query_store_wait_stats AS ws
+JOIN sys.query_store_plan AS p
+  ON p.plan_id = ws.plan_id
+JOIN sys.query_store_query AS q
+  ON q.query_id = p.query_id
+JOIN sys.query_store_runtime_stats_interval AS i
+  ON i.runtime_stats_interval_id = ws.runtime_stats_interval_id
+WHERE ws.execution_type = 0
+  AND i.start_time < @PeakToUTC
+  AND i.end_time > @PeakFromUTC
+GROUP BY q.query_id, ws.wait_category_desc
+ORDER BY TotalWaitMS DESC;
+```
+
+**Example result:**
+
+| Query ID | Wait category | Total wait time |
+|---:|---|---:|
+| 2120 | Lock | 920,000 ms |
+| 883 | CPU | 155,000 ms |
+| 945 | Log IO | 75,000 ms |
+
+This makes query 2120 an excellent next investigation target. The `Lock` category is a *lead*, not a confirmed offender. A wait category does not identify the blocking session or its business transaction—that requires live blocking evidence or a preexisting monitoring capture.
+
+**Important measurement warning:** Aggregated wait time across many workers and executions can exceed the wall-clock duration of the incident. Do not compare total wait milliseconds directly with one user's response time.
+
+---
+
+## 7. Step 5 — Catch what is happening right now
+
+Historical charts show the pattern. A live snapshot can identify the current culprit. Capture it during the next slowdown—or use an existing monitoring platform's samples if the incident is already over.
+
+### SQL Script 06 — Current SQL requests, waits and blockers
+
+**Run on:** SQL Server on-premises, SQL Server on Azure VM, and Azure SQL Managed Instance. **Safety:** Read-only.
+
+```sql
+/*
+CASE 004 - SCRIPT 06
+PURPOSE: Spot slow, blocked or resource-hungry active requests.
+PLATFORM: SQL Server, Azure VM, Managed Instance.
+SAFETY: READ ONLY.
+
+SQL Server 2022+ generally requires VIEW SERVER PERFORMANCE STATE.
+Azure SQL Database has different DMV visibility; use its
+platform-specific resource metrics and Query Store instead.
+*/
+SELECT TOP (30)
+    SYSUTCDATETIME() AS CaptureTimeUTC,
+    r.session_id,
+    DB_NAME(r.database_id) AS DatabaseName,
+    s.program_name,
+    r.status,
+    r.blocking_session_id,
+    r.wait_type,
+    r.wait_time AS CurrentWaitMS,
+    r.cpu_time AS CPU_MS,
+    r.total_elapsed_time AS ElapsedMS,
+    r.logical_reads,
+    r.writes
+FROM sys.dm_exec_requests AS r
+JOIN sys.dm_exec_sessions AS s
+  ON r.session_id = s.session_id
+WHERE s.is_user_process = 1
+  AND r.session_id <> @@SPID
+ORDER BY r.total_elapsed_time DESC;
+```
+
+**If you see:** many `LCK_M_%` waits with the same blocker, follow the locking branch. Many runnable requests alongside CPU pressure suggest scheduler contention. Many `WRITELOG` waits suggest log-throughput pressure; verify actual log metrics. `PAGEIOLATCH_%` suggests read waits; verify storage latency and workload I/O.
+
+**Do not overread one snapshot:** A wait that lasts a few milliseconds is normal. Repeated samples or historical telemetry are more convincing.
+
+### SQL Script 07 — Identify the blocking chain
+
+**Run on:** SQL Server on-premises, SQL Server on Azure VM, Managed Instance. **Safety:** Read-only.
+
+```sql
+/*
+CASE 004 - SCRIPT 07
+PURPOSE: Find blocked requests and the session they wait on.
+SAFETY: READ ONLY.
+
+A SLEEPING head blocker may not appear in sys.dm_exec_requests,
+so join to sys.dm_exec_sessions to inspect open transactions.
+Do NOT automatically KILL a session based on this output.
+*/
+SELECT TOP (40)
+    r.session_id AS BlockedSession,
+    r.blocking_session_id AS BlockingSession,
+    r.wait_type,
+    r.wait_time AS CurrentWaitMS,
+    b.status AS BlockerSessionStatus,
+    b.open_transaction_count AS BlockerOpenTransactions,
+    b.last_request_end_time AS BlockerLastRequestEnd,
+    b.program_name AS BlockerProgram
+FROM sys.dm_exec_requests AS r
+LEFT JOIN sys.dm_exec_sessions AS b
+  ON b.session_id = r.blocking_session_id
+WHERE r.blocking_session_id > 0
+ORDER BY r.wait_time DESC;
+```
+
+**Example:** Twenty blocked requests all point to session 91. Session 91 is sleeping with one open transaction. This raises suspicion of an abandoned transaction. Confirm lock ownership and application activity before coordinating a commit, rollback, or—with explicit approval—session termination. Rollback can take longer than expected.
+
+### SQL Script 08 — Is runnable work piling up?
+
+**Run on:** SQL Server on-premises, SQL Server on Azure VM, Managed Instance. **Safety:** Read-only.
+
+```sql
+/*
+CASE 004 - SCRIPT 08
+PURPOSE: Examine current scheduler queue pressure.
+SAFETY: READ ONLY.
+
+This is a MOMENT-IN-TIME measure. Capture repeated snapshots
+at peak and quiet times instead of using a universal threshold.
+*/
+SELECT
+    SYSUTCDATETIME() AS CaptureTimeUTC,
+    COUNT(*) AS OnlineVisibleSchedulers,
+    SUM(runnable_tasks_count) AS RunnableTasks,
+    SUM(current_tasks_count) AS CurrentTasks,
+    SUM(work_queue_count) AS WorkQueueTasks
+FROM sys.dm_os_schedulers
+WHERE status = 'VISIBLE ONLINE';
+```
+
+If runnable work grows repeatedly during the peak and CPU is saturated, investigate expensive active queries and workload concurrency. If CPU remains moderate and many sessions are suspended on locks, increasing cores is unlikely to remove the blocking.
+
+---
+
+## 8. Step 6 — Check the jobs that run just when the trouble starts
+
+Here is a practical experience many DBAs recognize: a batch job looked harmless at night when the data set was small. Months later it grows, its duration overlaps business hours, and the daily slowdown begins exactly when the job starts.
+
+### SQL Script 09 — Find currently running SQL Agent jobs
+
+**Run on:** SQL Server on-premises, SQL Server on Azure VM, and supported Azure SQL Managed Instance SQL Agent. **Safety:** Read-only. **Not for:** Azure SQL Database.
+
+```sql
+/*
+CASE 004 - SCRIPT 09
+PURPOSE: Find SQL Agent jobs running right now.
+SAFETY: READ ONLY.
+
+Requires permission to see SQL Agent job history/activity.
+Execute in a context with access to msdb.
+Azure SQL Database does NOT run SQL Server Agent.
+*/
+SELECT
+    j.name AS JobName,
+    a.start_execution_date AS JobStartLocal,
+    a.last_executed_step_id,
+    a.stop_execution_date AS JobStopLocal
+FROM msdb.dbo.sysjobactivity AS a
+JOIN msdb.dbo.sysjobs AS j
+  ON j.job_id = a.job_id
+WHERE a.session_id =
+      (SELECT MAX(session_id) FROM msdb.dbo.syssessions)
+  AND a.start_execution_date IS NOT NULL
+  AND a.stop_execution_date IS NULL
+ORDER BY a.start_execution_date;
+```
+
+**Check next:** SQL Agent's history for recent completed runs, job schedules, and whether batch operations overlap the morning demand curve. On Azure SQL Database, check Azure Elastic Jobs, Automation runbooks, Data Factory, Functions, and other application-side schedulers instead.
+
+**Our fictional discovery:** At 10:00 AM, the `InventoryReconciliation` job begins a large update transaction. The new morning traffic surge sends dozens of order-entry sessions into the same rows or tables. The job is not necessarily expensive in CPU terms; it is **holding a lock while users wait**.
+
+**Senior DBA field note:** When the database is fast again at 11:30, do not congratulate yourself on the sudden success of the optimizer. The blocking transaction may simply have finished.
+
+---
+
+## 9. Step 7 — Compare Azure resource limits to the incident window
+
+Peak-hour SQL throttling can be service-tier-specific. In Azure SQL Database, look at resource percentages relative to the database's configured limits. In Managed Instance, use its instance-level resource history. On SQL Server VMs, monitor the guest OS and Azure VM/disk metrics together.
+
+### SQL Script 10 — Azure SQL Database only
+
+```sql
+/*
+CASE 004 - SCRIPT 10
+PURPOSE: Recent Azure SQL Database resource consumption.
+PLATFORM: Azure SQL Database ONLY.
+SAFETY: READ ONLY.
+
+One row about every 15 seconds; retained approximately 1 hour.
+Percentages are relative to the database's service limits.
+NOT supported in Azure SQL Managed Instance.
+*/
+SELECT TOP (60)
+    end_time AS IntervalEndUTC,
+    avg_cpu_percent,
+    avg_data_io_percent,
+    avg_log_write_percent,
+    max_worker_percent
+FROM sys.dm_db_resource_stats
+ORDER BY end_time DESC;
+```
+
+**How to read it:** sustained values near the service limit that coincide with p95 spikes suggest saturation. High `avg_log_write_percent` directs you to log write patterns and the service's log throughput limit; high `max_worker_percent` suggests a concurrency/worker constraint. A brief spike is not, by itself, proof of the primary bottleneck.
+
+### SQL Script 11 — Azure SQL Managed Instance only
+
+```sql
+/*
+CASE 004 - SCRIPT 11
+PURPOSE: Managed Instance resource history near peak hours.
+PLATFORM: Azure SQL Managed Instance ONLY.
+SAFETY: READ ONLY.
+
+The view is instance-wide, with historical resource samples.
+Check SKU and instance-generation specifics where applicable.
+*/
+SELECT TOP (80)
+    start_time AS IntervalStartUTC,
+    end_time AS IntervalEndUTC,
+    sku,
+    virtual_core_count,
+    avg_cpu_percent,
+    io_request,
+    io_bytes_read,
+    io_bytes_written
+FROM sys.server_resource_stats
+ORDER BY end_time DESC;
+```
+
+**Don't mix scopes:** Azure SQL Database's `sys.dm_db_resource_stats` and Managed Instance's `sys.server_resource_stats` are not interchangeable. For on-premises and Azure VMs, the equivalent correlation needs OS/VM CPU, disk latency, and instance metrics from your monitoring system.
+
+---
+
+## 10. Step 8 — Check storage latency when waits point to I/O
+
+Not every peak slowdown is caused by locks. A heavy report or backup can compete for I/O with production queries, or a cloud disk can reach its provisioned throughput cap.
+
+### SQL Script 12 — Identify candidate slow files
+
+**Run on:** SQL Server on-premises, SQL Server on Azure VM, and Managed Instance where the necessary DMVs are accessible. **Safety:** Read-only.
+
+```sql
+/*
+CASE 004 - SCRIPT 12
+PURPOSE: Identify files with elevated average I/O latency.
+SAFETY: READ ONLY.
+
+IMPORTANT:
+The DMV counters are CUMULATIVE, not peak-hour measurements.
+Compare two samples or use your historical monitoring data.
+These averages can conceal short peak-hour spikes.
+*/
+SELECT TOP (30)
+    DB_NAME(vfs.database_id) AS DatabaseName,
+    mf.name AS LogicalFile,
+    mf.type_desc AS FileType,
+    vfs.num_of_reads,
+    CAST(1.0 * vfs.io_stall_read_ms /
+         NULLIF(vfs.num_of_reads, 0) AS decimal(12, 2))
+         AS AvgReadLatencyMS,
+    vfs.num_of_writes,
+    CAST(1.0 * vfs.io_stall_write_ms /
+         NULLIF(vfs.num_of_writes, 0) AS decimal(12, 2))
+         AS AvgWriteLatencyMS
+FROM sys.dm_io_virtual_file_stats(NULL, NULL) AS vfs
+JOIN sys.master_files AS mf
+  ON mf.database_id = vfs.database_id
+ AND mf.file_id = vfs.file_id
+ORDER BY AvgWriteLatencyMS DESC;
+```
+
+**How to interpret:** A file with higher lifetime average latency is a candidate. It does not prove latency was high at 10:00 AM. Compare interval deltas and Azure disk/storage metrics, then ask which workload generated the I/O. Consider backup, reporting, scans, log write volume, disk IOPS and throughput limits.
+
+---
+
+## 11. Step 9 — Separate a capacity issue from a query or job issue
+
+A business surge can expose a bottleneck that was always present, just previously hidden. To distinguish causes, reproduce realistic concurrency in an isolated environment with representative data volumes.
+
+### Controlled performance test
+
+Use a staging environment with production-like indexes, statistics, parameter skew, data volume, and as much infrastructure similarity as feasible.
+
+1. Replay the healthy baseline workload using a load tool or representative application tests.
+2. Ramp concurrency gradually: e.g., 25, 50, 100, then 200 active users, without overwhelming shared services.
+3. Keep the same realistic read/write mix and request payload sizes.
+4. Measure p50/p95/p99 latency, throughput, timeout rate, SQL waits, CPU, log writes, worker usage, and blocking.
+5. Repeat once **without** the suspected batch job, then once **with** the job (staging only).
+6. Change one variable at a time; record the new bottleneck and the results.
+
+**Interpret the experiment:**
+
+| Experiment result | What it suggests | Next move |
+|---|---|---|
+| Latency jumps only when batch job overlaps | Job contention | Examine transactions, scheduling and indexes |
+| Latency rises with runnable queue and CPU saturation | CPU capacity or costly workload | Tune top consumers; assess capacity |
+| CPU is moderate but lock waits explode | Blocking/lock contention | Shorten transactions, change access pattern |
+| Azure log write approaches limit with longer commits | Log throughput bottleneck | Reduce write amplification or review tier |
+| SQL query latency stable; API p95 jumps | App or downstream queueing | Inspect connection pools, app hosts, APIs |
+
+**Important:** Observing correlation is not the same as proving causation. Use targeted changes or controlled replays to confirm the proposed explanation.
+
+---
+
+## 12. Step 10 — Mitigate safely while the business is waiting
+
+In our fictional incident, the order-entry workload is blocked by the reconciliation job's long transaction. The team has proved the overlap using a job timeline and a blocking chain.
+
+A suitable **temporary mitigation** might be to postpone noncritical reconciliation until after the order-entry rush. But we must involve the business owner. Deferring inventory adjustments may have operational or compliance consequences.
+
+**Approved mitigation record:**
+
+| Field | Example |
+|---|---|
+| Incident | INC-2026-004 |
+| Proposed action | Pause future reconciliation runs during the 10–11 AM rush |
+| Approval | Operations owner and incident commander |
+| Expected impact | Order-entry lock waits decrease; reporting data may be delayed |
+| Rollback trigger | Stock accuracy risk, missed deadline, or new performance regression |
+| Evidence to capture | Job schedule, wait/blocked-session snapshots, p95 latency, job completion |
+
+**Never run an unreviewed `KILL`, restart the instance, clear plan cache, disable locking, or globally change `MAXDOP` merely because peak hours are slow.** These actions can generate outages or remove the evidence you need.
+
+---
+
+## 13. Step 11 — Build the permanent fix
+
+In the example, a single huge update transaction was a poor fit for interactive business traffic. The lasting repair is to redesign the maintenance operation and test it under peak-like concurrency.
+
+Possible improvements include:
+
+- Break the work into **small, bounded, restartable transactions**, with clear commit boundaries, retry/idempotency logic, and auditing.
+- Support the batch's search predicates with a **benchmarked** index, provided write overhead and storage cost are acceptable.
+- Avoid unnecessary full-table scans or sorts during peak windows.
+- Choose a schedule based on business data-freshness requirements, not DBA convenience alone.
+- Reduce chatty application requests, shorten user transactions, and review isolation-level options **only when correctness is preserved**.
+- Increase CPU, worker, I/O, or service-tier capacity **only after** tuning and measurement show sustained limits.
+
+### SQL Script 13 — Optional safe testing scaffold for a batch redesign
+
+**Run on:** Nonproduction, after replacing placeholders. **Safety:** The example is a commented design pattern, **not a turnkey production update**.
+
+```sql
+/*
+CASE 004 - SCRIPT 13
+BATCH-DESIGN EXAMPLE ONLY — DO NOT RUN IN PRODUCTION.
+
+Intent: Replace one very large transaction with bounded,
+committed chunks only after business/consistency review.
+
+Your implementation MUST define:
+  - Exactly which rows qualify, with stable keys/order
+  - Idempotency, retries, and progress checkpoints
+  - Constraints, triggers and concurrent-update correctness
+  - Max batch size and lock/log impact
+  - Transaction rollback, deadlock retry, monitoring
+
+Conceptual pseudocode:
+
+WHILE (more eligible rows remain)
+BEGIN
+    BEGIN TRANSACTION;
+        UPDATE TOP (500) ... WHERE ...;
+        -- Record committed progress atomically.
+    COMMIT TRANSACTION;
+
+    -- Recheck queue depth/incident metrics before next batch.
+END
+
+Do not treat this as syntactically runnable SQL.
+*/
+```
+
+**Why the caution?** “Commit every 500 rows” sounds simple until a mid-batch failure, duplicate processing, or concurrent update creates incorrect inventory. A faster incorrect database is not a successful performance fix.
+
+---
+
+## 14. Step 12 — Verify it during another comparable peak
+
+Do **not** close the incident just because the application is fast at 6 PM. If the problem occurred only at 10 AM, the most persuasive verification is at 10 AM under comparable load.
+
+### Example before-and-after comparison
+
+| Metric | Peak before change | Comparable peak after change |
+|---|---:|---:|
+| Order-entry p95 latency | 7.2 sec | 380 ms |
+| API requests per minute | 2,850 | 2,900 |
+| Concurrent blocked requests | 53 | 1 |
+| SQL Server CPU | 56% | 51% |
+| Order-entry timeout rate | 9.4% | 0.2% |
+| Inventory reconciliation | Long blocking transaction | Completed in controlled batches |
+
+*Illustrative results only; compare similar days, workload volume, payloads and user concurrency.*
+
+**Interpretation:** The fix improves latency at roughly the same or slightly higher throughput; lock waits fall and the business batch still completes. That is far more compelling than “I ran a query in SSMS and it was fast.”
+
+### Closure checklist
+
+- [ ] Exact peak start/end and timezone recorded.
+- [ ] User-facing p95 latency and timeout rate compared against baseline.
+- [ ] CPU, I/O, log and worker pressure captured for the same window.
+- [ ] Blocking, waits, Query Store and jobs correlated—not just viewed separately.
+- [ ] The suspected cause was confirmed with a controlled test or strong evidence.
+- [ ] Immediate mitigation and permanent correction were approved and documented.
+- [ ] Read/write correctness, concurrency, and batch completion validated.
+- [ ] Rollback instructions and monitoring thresholds documented.
+- [ ] Equivalent next business peak observed without regression.
+
+---
+
+## 15. DBA's one-page emergency quick-fix card
+
+**Symptom:** Database is fine early and late, but slow during 10 AM–11 AM / month-end / seasonal business peaks.
+
+**Question 1 — What changed at peak?** Traffic, batch jobs, parameter mix, app deployment, cloud scaling, or external calls?
+
+**Question 2 — Where is the time spent?** Compare end-to-end app p95 against server-side query duration and waits in the *same interval*.
+
+**Question 3 — Which evidence path?**
+
+| Observation | First check | Likely next action |
+|---|---|---|
+| Long lock waits; many requests share blocker | Scripts 05–07 | Identify head transaction and job overlap |
+| Runnable queue high, CPU busy | Scripts 04, 06, 08 | Tune top CPU users; evaluate capacity |
+| Azure CPU/worker/data I/O/log % near limits | Script 10 | Query tuning, pool/tier assessment |
+| Managed Instance CPU or I/O spikes | Script 11 | Review MI workload and capacity |
+| File I/O latency grows in interval data | Script 12 + storage telemetry | Isolate hot files and workload |
+| SQL is quick; API p95 still high | App APM and pool metrics | Fix client/app/downstream bottleneck |
+| Job starts at exact slowdown time | Script 09, job records | Test rescheduling/shorter transactions |
+
+**Mitigate:** Approve a reversible reduction of confirmed competing work. **Resolve:** Fix the underlying query, transaction, job, or capacity limit. **Verify:** Repeat the same business-hour workload and compare p95, throughput, waits, timeouts, and correctness.
+
+> **The field lesson:** Peak-hour problems are not mysterious. The trick is to catch the database under the conditions that make it unhappy—and stop tuning conditions that don't exist when users are complaining.
+
+---
+
+## 16. Notes for the author and instructor
+
+- The scenario, metrics, names and times are invented for training. Replace them with anonymized measurements if available.
+- Leave all observational diagnostic scripts read-only. Put configuration changes and approved remediations in separate, clearly marked sections.
+- Query Store runtime intervals are aggregates; report **app p95** from application telemetry, not by labeling Query Store average duration as p95.
+- Check SQL Server version, edition, permission, Query Store capture mode, and Azure-specific availability before executing each example.
+- Never promise that one index, more CPU, or moving a batch job automatically resolves every peak-hour incident. Use the **evidence → hypothesis → safe test → verified correction** pattern.
+
+**End of Case 004.**
+
+
+--
 
 
 <a id="case-005"></a>
