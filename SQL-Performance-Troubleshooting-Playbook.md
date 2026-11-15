@@ -5072,7 +5072,844 @@ A query shows the following values:
 4. **Mitigate safely.** Cap excessively deep page requests where product requirements allow. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
 5. **Apply lasting correction.** Use seek-based pagination with supporting ordered index; handle duplicate sort keys deterministically. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
 6. **Verify and close.** Check page continuity, no missing/duplicate rows and stable latency for shallow and deep navigation. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+---
 
+# Case 008 — Deep Pagination Gets Slower on Later Pages
+
+
+**Platforms:** Microsoft SQL Server on-premises, hybrid, SQL Server on Azure VMs, Azure SQL Database, Azure SQL Managed Instance  
+**Reader-demand estimate:** High (editorial judgment, not measured search volume)  
+**Symptoms:** Page 1 is fast; Page 1000 is slow or times out.  
+**Primary evidence:** OFFSET/FETCH values, logical reads, execution plans, index order, row count, API latency.  
+**Chapter promise:** Find out whether the database is spending time *finding* the page or *rendering* it, then replace unnecessary row skipping with a stable, tested navigation pattern.
+
+> **Production safety:** Diagnostic SELECT queries are read-only, but an unselective query over millions of rows can still consume significant resources. Benchmark potentially expensive deep pages in a staging database with representative data, not repeatedly against a busy production system. Any index changes, feature changes, or API behavior changes require change control and rollback planning.
+
+---
+
+## 1. The 10:30 AM mystery: Page 1 takes milliseconds, Page 1000 takes seconds
+
+It's Tuesday morning. The support team says that the Customer Orders screen has become unusable for users who browse older transactions.
+
+> “Page 1 loads in less than a tenth of a second. Page 1000 takes almost twelve seconds. But every page contains only fifty rows. Isn't SQL Server supposed to return just fifty?”
+
+The developer is right about the *result size*, but not necessarily about the *work done to find those results*.
+
+Our imaginary eight-million-row `dbo.SalesOrders` table has an Order History query using `ORDER BY ... OFFSET ... FETCH NEXT ...`. At page 1000 with 50 rows per page, SQL Server must find the correct ordered position after 49,950 earlier rows. Depending on the plan, it may scan an ordered index, sort candidate rows, perform lookups, or process still more rows to satisfy filters.
+
+| Example metric | Page 1 | Page 1000 |
+|---|---:|---:|
+| Page size | 50 | 50 |
+| Rows skipped | 0 | 49,950 |
+| End-to-end p95 latency | 80 ms | 11,800 ms |
+| Table size | 8 million orders | 8 million orders |
+
+*All example measurements are illustrative, not benchmark promises.*
+
+**Field note:** A query can return 50 rows while examining tens of thousands of rows. Work performed is not the same thing as rows returned.
+
+## 2. Basic discussion: what are OFFSET and keyset pagination?
+
+Imagine an enormous filing cabinet ordered by date. To find the first fifty orders, you take the first fifty files. For page 1000, an OFFSET-style search first walks past earlier files. Keyset pagination takes a different approach: it remembers the last date and unique order ID already displayed, then resumes *after* that pair.
+
+- **OFFSET/FETCH:** `Skip N ordered rows, then return M rows.` Easy page-number navigation, but deep offsets can become increasingly expensive.
+- **Keyset (seek-based) pagination:** `Return the next M rows after this known sort key.` Often efficient for next/previous navigation when filters and indexes support it.
+- **Important limitation:** Keyset pagination does **not** magically jump to any arbitrary numbered page. If the user insists on opening page 1000 directly, the app needs an anchor, bookmark, indexed date filter, precomputed position, or another product design.
+
+Our example uses a unique, deterministic ordering:
+
+```sql
+ORDER BY OrderDate DESC, OrderID DESC
+```
+
+`OrderDate` may repeat. `OrderID` is the unique tie-breaker. If both columns are immutable for the life of the page-navigation session, the application can build a stable cursor. If their values can change, the pagination design needs an explicit consistency policy.
+
+**The question for the DBA:** Is SQL Server slow because it must skip rows, because the sort is not index-supported, because the filter is unselective, or because the application does something costly *after* SQL returns the page?
+
+---
+
+## 3. The six-stage DBA troubleshooting routine
+
+1. **Confirm and scope.** Identify affected pages, requested sort and filters, page size, observed SQL latency, and application p95. Capture start time, recent releases, and healthy baseline.
+2. **Collect evidence.** Review row counts, actual OFFSET values, Query Store runtime history, `STATISTICS IO/TIME`, execution plan, sorts, scans, and lookups.
+3. **Isolate.** Compare page 1/page 100/page 1000 on representative data. Test a stable keyset query and inspect whether SQL time or app rendering dominates.
+4. **Mitigate safely.** Under product approval, cap extreme page requests or provide date filters, bookmarks, export, or a precomputed report. Do not silently hide required results.
+5. **Correct permanently.** Introduce ordered seek pagination and tested indexes, or redesign deep random access; prove equivalent result ordering and correct filtering.
+6. **Verify.** Measure shallow and deep navigation, no missing/duplicate rows under the agreed consistency model, resource headroom, and regression of INSERT/UPDATE/DELETE workloads.
+
+---
+
+## 4. Step 1 — Confirm the database, version and page contract
+
+Before tuning, determine whether the endpoint supports **Next/Previous** or direct jumps to **Page 1000**. A UX that requires random jumps cannot simply replace page numbers with a cursor without further design.
+
+Ask the developer:
+
+- What is the exact T-SQL or stored procedure, including the actual `ORDER BY`?
+- Is the sort unique? Are sort columns nullable or mutable?
+- Are there tenant, status, date, customer, or security filters?
+- Is the page size truly fixed at 50? Are there unbounded `pageSize` inputs?
+- Do users navigate sequentially, jump to a page, or export all records?
+- Is the app waiting for SQL, rendering 50 complex objects, or requesting a separate expensive `COUNT(*)`?
+
+### SQL Script 01 — Environment fingerprint
+
+```sql
+/*
+CASE 008 - SCRIPT 01
+PURPOSE: Record database and engine context.
+SAFETY: READ ONLY; supported on all target SQL platforms.
+NOTE: EngineEdition alone does not distinguish SQL Server on
+      an Azure VM from SQL Server installed on premises.
+*/
+SELECT
+    SYSUTCDATETIME() AS CaptureTimeUTC,
+    DB_NAME() AS DatabaseName,
+    SERVERPROPERTY('ProductVersion') AS ProductVersion,
+    SERVERPROPERTY('Edition') AS Edition,
+    SERVERPROPERTY('EngineEdition') AS EngineEdition;
+```
+
+**Interpretation:** Confirm the *affected database*. Query Store is per database, and index structures may differ between staging and production. Write down the exact timestamp and timezone of the incident.
+
+### SQL Script 02 — Approximate rows and relevant indexes
+
+```sql
+/*
+CASE 008 - SCRIPT 02
+PURPOSE: Estimate current table rows from partition metadata.
+SAFETY: READ ONLY.
+NOTE: Metadata row count is approximate; it is not a history
+      of table growth. Run in the database containing the table.
+*/
+DECLARE @ObjectId int = OBJECT_ID(N'dbo.SalesOrders');
+
+SELECT
+    OBJECT_SCHEMA_NAME(@ObjectId) AS SchemaName,
+    OBJECT_NAME(@ObjectId) AS TableName,
+    SUM(p.row_count) AS ApproxRows
+FROM sys.dm_db_partition_stats AS p
+WHERE p.object_id = @ObjectId
+  AND p.index_id IN (0, 1);
+```
+
+**Interpretation:** A large table alone does not prove an inefficient query. It tells us that deep offsets may become meaningful and provides scale for the benchmark.
+
+---
+
+## 5. Step 2 — Reproduce the OFFSET problem safely
+
+### SQL Script 03 — Page 1 benchmark
+
+```sql
+/*
+CASE 008 - SCRIPT 03
+PURPOSE: Benchmark the first page.
+RUN ON: Representative staging or approved low-impact workload.
+SAFETY: SELECT only, but read cost depends on index design.
+IMPORTANT: Turn on 'Include Actual Execution Plan' in SSMS
+           during the approved test if you need actual rows.
+*/
+DECLARE @PageSize int = 50;
+
+SET STATISTICS IO ON;
+SET STATISTICS TIME ON;
+
+SELECT OrderID, OrderDate, CustomerID, TotalAmount
+FROM dbo.SalesOrders
+ORDER BY OrderDate DESC, OrderID DESC
+OFFSET 0 ROWS
+FETCH NEXT @PageSize ROWS ONLY;
+
+SET STATISTICS TIME OFF;
+SET STATISTICS IO OFF;
+```
+
+**What to note:** Logical reads, CPU and elapsed time from SSMS Messages; actual-row counts and sort operations from the execution plan. The `50` returned rows are only the final output.
+
+### SQL Script 04 — Page 1000 benchmark
+
+```sql
+/*
+CASE 008 - SCRIPT 04
+PURPOSE: Benchmark the same query with a deep offset.
+RUN ON: Representative staging only unless separately approved.
+SAFETY: SELECT only, but can consume significant resources.
+*/
+DECLARE @PageNumber bigint = 1000;
+DECLARE @PageSize int = 50;
+DECLARE @Offset bigint = (@PageNumber - 1) * @PageSize;
+
+SELECT @PageNumber AS RequestedPage,
+       @PageSize AS RowsPerPage,
+       @Offset AS RowsSkipped;
+
+SET STATISTICS IO ON;
+SET STATISTICS TIME ON;
+
+SELECT OrderID, OrderDate, CustomerID, TotalAmount
+FROM dbo.SalesOrders
+ORDER BY OrderDate DESC, OrderID DESC
+OFFSET @Offset ROWS
+FETCH NEXT @PageSize ROWS ONLY;
+
+SET STATISTICS TIME OFF;
+SET STATISTICS IO OFF;
+```
+
+**Look for:** An ordered index scan advancing through many records; a large Sort/Top N Sort; residual predicates; key lookups; spilled sorting; and growing logical reads. A well-chosen index may make OFFSET tolerable for some workloads, but that doesn't eliminate the cost of skipping progressively more positions.
+
+### Worked example — what do the numbers tell us?
+
+| Benchmark | Rows returned | Logical reads | Elapsed time |
+|---|---:|---:|---:|
+| Page 1 with OFFSET | 50 | 120 | 80 ms |
+| Page 100 with OFFSET | 50 | 4,900 | 620 ms |
+| Page 1000 with OFFSET | 50 | 68,000 | 11,800 ms |
+
+*Hypothetical example. Real readings depend on indexing and workload.*
+
+**DBA explanation:** The number of rows returned stayed constant while query work increased. We have evidence that the database is doing more work to locate the requested page. Next we need to understand why and whether a better access method exists.
+
+---
+
+## 6. Step 3 — Check whether the sort is backed by an index
+
+An efficient navigation query usually benefits from an index whose key order matches the filter and order-by requirements.
+
+### SQL Script 05 — Inspect index key order
+
+```sql
+/*
+CASE 008 - SCRIPT 05
+PURPOSE: Examine index keys, sort directions and includes.
+SAFETY: READ ONLY; run in the affected database.
+*/
+SELECT
+    i.name AS IndexName,
+    i.type_desc AS IndexType,
+    i.is_unique,
+    c.name AS ColumnName,
+    ic.key_ordinal,
+    ic.is_descending_key,
+    ic.is_included_column
+FROM sys.indexes AS i
+JOIN sys.index_columns AS ic
+    ON ic.object_id = i.object_id
+   AND ic.index_id = i.index_id
+JOIN sys.columns AS c
+    ON c.object_id = ic.object_id
+   AND c.column_id = ic.column_id
+WHERE i.object_id = OBJECT_ID(N'dbo.SalesOrders')
+ORDER BY i.index_id, ic.key_ordinal, ic.index_column_id;
+```
+
+**Interpretation:** For a global newest-order listing, a candidate index is keyed on `(OrderDate DESC, OrderID DESC)` and can include just the columns the endpoint returns. For a *single customer* listing, leading with `CustomerID` and then ordering columns may be more appropriate. Index design must follow the actual query, not the chapter title.
+
+A SELECT that projects every large text/blob column can force a very wide index or many lookups. Don't blindly create a covering index that duplicates half the table.
+
+### SQL Script 06 — Locate pagination SQL in Query Store
+
+```sql
+/*
+CASE 008 - SCRIPT 06
+PURPOSE: Find possible pagination statements captured in Query Store.
+SAFETY: READ ONLY; run in the relevant database.
+NOTE: Similar SQL texts can have multiple Query Store query IDs.
+*/
+SELECT TOP (30)
+    q.query_id,
+    q.query_hash,
+    LEFT(qt.query_sql_text, 1500) AS SQLText
+FROM sys.query_store_query AS q
+JOIN sys.query_store_query_text AS qt
+    ON qt.query_text_id = q.query_text_id
+WHERE qt.query_sql_text LIKE N'%SalesOrders%'
+  AND qt.query_sql_text LIKE N'%OFFSET%'
+ORDER BY q.query_id DESC;
+```
+
+**What to do next:** Confirm the endpoint's exact statement and query ID; do not select a query solely because its text contains the table name.
+
+### SQL Script 07 — Compare historical plan reads and duration
+
+```sql
+/*
+CASE 008 - SCRIPT 07
+PURPOSE: Review Query Store execution history for one query ID.
+SAFETY: READ ONLY.
+NOTE: Query Store aggregates executions by plan and time
+      interval. Averages may mix shallow and deep pages.
+*/
+DECLARE @QueryId bigint = 1832; -- Replace with confirmed ID.
+
+SELECT TOP (60)
+    i.start_time AS IntervalStart,
+    p.plan_id,
+    SUM(rs.count_executions) AS Executions,
+    CAST(
+      SUM(rs.avg_duration * rs.count_executions)
+      / NULLIF(SUM(rs.count_executions), 0) / 1000.0
+      AS decimal(18,2)) AS AvgDuration_MS,
+    CAST(
+      SUM(rs.avg_logical_io_reads * rs.count_executions)
+      / NULLIF(SUM(rs.count_executions), 0)
+      AS decimal(18,1)) AS AvgLogicalReadPages
+FROM sys.query_store_plan AS p
+JOIN sys.query_store_runtime_stats AS rs
+    ON rs.plan_id = p.plan_id
+JOIN sys.query_store_runtime_stats_interval AS i
+    ON i.runtime_stats_interval_id = rs.runtime_stats_interval_id
+WHERE p.query_id = @QueryId
+  AND rs.execution_type = 0
+  AND i.start_time >= DATEADD(DAY, -7, SYSUTCDATETIME())
+GROUP BY i.start_time, p.plan_id
+ORDER BY i.start_time DESC, p.plan_id;
+```
+
+**Interpretation:** A high average read count gives you a direction, but Query Store does not automatically label executions as Page 1 or Page 1000. Match the historical data with application telemetry that logs page size and offset. Query Store compilation context or changed plans can further complicate comparisons.
+
+---
+
+## 7. Step 4 — Introduce keyset pagination
+
+A stable cursor records the last visible pair `(OrderDate, OrderID)` on the previous page. Since we sort both columns descending, the *next* page must contain rows whose date is earlier, or whose date is equal but order ID is smaller.
+
+### SQL Script 08 — Return the first page
+
+```sql
+/*
+CASE 008 - SCRIPT 08
+PURPOSE: First page of the stable ordering.
+SAFETY: READ ONLY.
+IMPORTANT: Application stores the LAST visible row's
+           OrderDate and OrderID as the next-page cursor.
+*/
+DECLARE @PageSize int = 50;
+
+SELECT TOP (@PageSize)
+    OrderID,
+    OrderDate,
+    CustomerID,
+    TotalAmount
+FROM dbo.SalesOrders
+ORDER BY OrderDate DESC, OrderID DESC;
+```
+
+For instance, the final row of the response might have `OrderDate = 2026-11-10 14:25:00.000` and `OrderID = 7849921`. These are fictional; the application must use values returned by the real query.
+
+### SQL Script 09 — Fetch the next page using the cursor
+
+```sql
+/*
+CASE 008 - SCRIPT 09
+PURPOSE: Seek to rows after the last visible composite key.
+SAFETY: READ ONLY.
+IMPORTANT: Replace example cursor values with the last
+           visible row actually returned by SCRIPT 08.
+ASSUMPTIONS:
+- OrderDate is NOT NULL, and OrderID is unique and NOT NULL.
+- Both cursor column types match the real table exactly.
+- Both sorting columns are stable during browsing.
+*/
+DECLARE @PageSize int = 50;
+DECLARE @LastOrderDate datetime2(3)
+    = '2026-11-10T14:25:00.000';
+DECLARE @LastOrderID bigint = 7849921;
+
+SET STATISTICS IO ON;
+SET STATISTICS TIME ON;
+
+SELECT TOP (@PageSize)
+    OrderID,
+    OrderDate,
+    CustomerID,
+    TotalAmount
+FROM dbo.SalesOrders
+WHERE OrderDate < @LastOrderDate
+   OR (OrderDate = @LastOrderDate
+       AND OrderID < @LastOrderID)
+ORDER BY OrderDate DESC, OrderID DESC;
+
+SET STATISTICS TIME OFF;
+SET STATISTICS IO OFF;
+```
+
+**Why this can help:** With an index aligned to the sort and filters, SQL Server can find and return the next small set without having to count all pages from the beginning. Confirm the actual plan: the optimizer is not required to use a particular seek shape, and the `OR` expression may be handled differently depending on the index and workload.
+
+**Critical detail:** The cursor must come from the last *visible* row, not from an extra `TOP 51` lookahead row. If you fetch 51 to detect a next page, return only 50 and build the cursor from row 50.
+
+### SQL Script 10 — Previous page navigation
+
+```sql
+/*
+CASE 008 - SCRIPT 10
+PURPOSE: Fetch rows before the first visible row of a page.
+SAFETY: READ ONLY.
+ASSUMPTION: Inputs are the FIRST visible row of current page.
+NOTE: Reverse the returned ASC order in the application to
+      display the same newest-first descending sort.
+*/
+DECLARE @PageSize int = 50;
+DECLARE @FirstOrderDate datetime2(3)
+    = '2026-11-10T14:25:00.000';
+DECLARE @FirstOrderID bigint = 7849970;
+
+SELECT TOP (@PageSize)
+    OrderID, OrderDate, CustomerID, TotalAmount
+FROM dbo.SalesOrders
+WHERE OrderDate > @FirstOrderDate
+   OR (OrderDate = @FirstOrderDate
+       AND OrderID > @FirstOrderID)
+ORDER BY OrderDate ASC, OrderID ASC;
+```
+
+**Why the order is ASC:** To find the nearest preceding 50 rows, SQL Server retrieves the older-list counterpart in reverse traversal order. The application reverses those 50 rows for display; simply sorting DESC inside the SQL query would instead choose the wrong 50 rows.
+
+---
+
+## 8. Step 5 — Design the supporting index carefully
+
+### SQL Script 11 — Candidate covering ordered index (DO NOT EXECUTE IN PRODUCTION AS-IS)
+
+```sql
+/*
+CASE 008 - SCRIPT 11
+PURPOSE: Example index aligned to global OrderDate pagination.
+STATUS: DISABLED CHANGE EXAMPLE.
+REQUIRES: Tested migration script, free space, maintenance
+          assessment, approval, rollback and write regression.
+DO NOT RUN THIS DDL BLINDLY ON PRODUCTION.
+*/
+/*
+CREATE NONCLUSTERED INDEX IX_SalesOrders_OrderDate_OrderID
+ON dbo.SalesOrders
+(
+    OrderDate DESC,
+    OrderID DESC
+)
+INCLUDE (CustomerID, TotalAmount);
+*/
+```
+
+If the real query has `WHERE CustomerID = @CustomerId`, a better candidate is often:
+
+```sql
+/*
+ALTERNATIVE DESIGN FOR CUSTOMER-SCOPED LISTINGS.
+Choose based on tested queries and existing indexes.
+*/
+/*
+CREATE NONCLUSTERED INDEX IX_SalesOrders_Customer_OrderDate_ID
+ON dbo.SalesOrders
+(
+    CustomerID,
+    OrderDate DESC,
+    OrderID DESC
+)
+INCLUDE (TotalAmount);
+*/
+```
+
+**Field note:** An index can make read navigation faster and still hurt a business-critical system if it adds heavy writes, storage, log volume, or maintenance. Check for overlapping indexes before adding another one.
+
+---
+
+## 9. Step 6 — Handle filters, duplicates and correctness
+
+### SQL Script 12 — Customer-filtered keyset pagination
+
+```sql
+/*
+CASE 008 - SCRIPT 12
+PURPOSE: Apply the SAME customer filter on every page.
+SAFETY: READ ONLY.
+NOTE: The cursor is meaningful only together with the
+      original sort, customer, security scope, and filters.
+*/
+DECLARE @CustomerId int = 42;
+DECLARE @PageSize int = 50;
+DECLARE @LastOrderDate datetime2(3)
+    = '2026-11-10T14:25:00.000';
+DECLARE @LastOrderID bigint = 7849921;
+
+SELECT TOP (@PageSize)
+    OrderID, OrderDate, CustomerID, TotalAmount
+FROM dbo.SalesOrders
+WHERE CustomerID = @CustomerId
+  AND
+  (
+      OrderDate < @LastOrderDate
+      OR (OrderDate = @LastOrderDate
+          AND OrderID < @LastOrderID)
+  )
+ORDER BY OrderDate DESC, OrderID DESC;
+```
+
+**Why the parentheses matter:** Without proper grouping, `OR` can accidentally permit rows from other customers. In a multitenant database, that is not merely a performance problem; it can become a data-exposure problem.
+
+If `OrderDate` can be NULL, or if users can sort by mutable fields like `Status` or `LastUpdatedDate`, this simple predicate is insufficient without a precisely defined NULL and consistency policy. The chapter's assumed training schema treats `OrderDate` as NOT NULL and effectively immutable.
+
+### SQL Script 13 — Check non-unique dates (lab only)
+
+```sql
+/*
+CASE 008 - SCRIPT 13
+PURPOSE: Show why OrderDate alone is not a stable cursor.
+RUN ON: Staging, because aggregate scan can be expensive.
+SAFETY: SELECT only, but may read the full index/table.
+*/
+SELECT TOP (10)
+    OrderDate,
+    COUNT_BIG(*) AS OrdersWithSameTimestamp
+FROM dbo.SalesOrders
+GROUP BY OrderDate
+HAVING COUNT_BIG(*) > 1
+ORDER BY OrdersWithSameTimestamp DESC;
+```
+
+**Interpretation:** If many rows share a date, `WHERE OrderDate < @LastOrderDate` alone will skip orders with that same date that were not yet displayed. Conversely, using `<=` without a unique tie-breaker can repeat rows. Composite `(OrderDate, OrderID)` solves this *ordering ambiguity* for an unchanged dataset.
+
+### SQL Script 14 — Verify adjacent pages return identical IDs (staging)
+
+```sql
+/*
+CASE 008 - SCRIPT 14
+PURPOSE: Compare PAGE 2 via OFFSET with PAGE 2 via keyset.
+RUN ON: Staging with stable, unchanged test data.
+SAFETY: SELECTs and session-local temp-table work only.
+ASSUMPTIONS: OrderDate NOT NULL; OrderID unique.
+Expected result: zero rows (no differences).
+*/
+DECLARE @PageSize int = 50;
+DECLARE @CursorDate datetime2(3);
+DECLARE @CursorId bigint;
+
+DROP TABLE IF EXISTS #Page1Keys;
+
+SELECT TOP (@PageSize) OrderID, OrderDate
+INTO #Page1Keys
+FROM dbo.SalesOrders
+ORDER BY OrderDate DESC, OrderID DESC;
+
+SELECT TOP (1)
+    @CursorDate = OrderDate,
+    @CursorId = OrderID
+FROM #Page1Keys
+ORDER BY OrderDate ASC, OrderID ASC;
+
+IF @CursorId IS NULL
+    THROW 50001, 'No rows: test data required.', 1;
+
+;WITH OffsetPage2 AS
+(
+    SELECT OrderID
+    FROM dbo.SalesOrders
+    ORDER BY OrderDate DESC, OrderID DESC
+    OFFSET @PageSize ROWS FETCH NEXT @PageSize ROWS ONLY
+),
+KeysetPage2 AS
+(
+    SELECT TOP (@PageSize) OrderID
+    FROM dbo.SalesOrders
+    WHERE OrderDate < @CursorDate
+       OR (OrderDate = @CursorDate AND OrderID < @CursorId)
+    ORDER BY OrderDate DESC, OrderID DESC
+),
+OnlyOffset AS
+(
+    SELECT OrderID FROM OffsetPage2
+    EXCEPT SELECT OrderID FROM KeysetPage2
+),
+OnlyKeyset AS
+(
+    SELECT OrderID FROM KeysetPage2
+    EXCEPT SELECT OrderID FROM OffsetPage2
+)
+SELECT 'Only OFFSET' AS Difference, OrderID FROM OnlyOffset
+UNION ALL
+SELECT 'Only KEYSET', OrderID FROM OnlyKeyset;
+
+DROP TABLE IF EXISTS #Page1Keys;
+```
+
+**How to read the result:** Zero rows means these two approaches produced the same second-page *set* for the test. The UI must still verify the correct ordering. This is not a guarantee under concurrent changes; tests should use a consistent dataset or agreed snapshot semantics.
+
+---
+
+## 10. What about new orders arriving between page requests?
+
+There are two separate questions:
+
+1. **Is ordering deterministic?** `ORDER BY OrderDate DESC, OrderID DESC` is unique if `OrderID` is unique. That fixes the tie problem.
+2. **Is the underlying data fixed?** Users may insert, delete, or update orders while someone navigates. Deterministic ordering does not freeze a changing dataset.
+
+OFFSET is especially vulnerable to shifting positions: an order inserted ahead of page 2 may cause an order from page 1 to appear again. Keyset usually handles the *forward continuation* more naturally if sort keys are immutable, but it does not provide a frozen snapshot, and deletes or backdated inserts can still change which rows exist.
+
+**Choose a consistency contract:**
+
+- For live feeds: define that results are a moving view; cursor continues from an immutable unique key.
+- For audit/export: use a consistent snapshot or materialized report/selection. Do not leave a long-running database snapshot transaction open across human page navigation without considering version-store pressure.
+- For business dashboards: a cutoff timestamp plus immutable ordering can narrow the moving dataset, but any backdated inserts or updates still require explicit semantics.
+
+**Security:** Treat client-provided cursors as untrusted. Bind them as typed parameters; validate tenant and filter scope; consider signing opaque tokens when they contain application state.
+
+---
+
+## 11. What about clicking Page 1000 directly?
+
+This is a product question as much as a SQL question. A keyset cursor identifies a known position, not an arbitrary ordinal.
+
+| User experience | Practical navigation design |
+|---|---|
+| Next / Previous | Keyset with `(OrderDate, OrderID)` cursor |
+| Jump to a specific date | Apply indexed date filter, then seek |
+| Jump to Page 1000 | Require anchor mapping or accept explicit OFFSET cost |
+| Random access in a frozen report | Build a materialized export/report snapshot |
+| Audit record lookup | Search by exact order ID, date, customer, or range |
+| UI needs approximate total page count | Compute separately with caching/approximation where acceptable |
+
+Do not return an expensive `COUNT_BIG(*)` for every page request unless the total is genuinely needed and its cost is acceptable. Do not silently change the meaning of a numbered-page interface when switching to a cursor API.
+
+---
+
+## 12. Step 7 — Mitigate safely during a live incident
+
+Suppose Page 1000 is currently generating repeated timeouts under peak traffic.
+
+An incident manager may approve one or more **temporary** measures: a maximum depth for interactive browsing, a date-range filter, a report-export workflow, or a cached snapshot. If the application contract requires unrestricted deep paging, communicate the limitation and get explicit product approval rather than changing behavior secretly.
+
+For every mitigation, record:
+
+| Operational item | Example |
+|---|---|
+| Affected endpoint | `/orders/history` |
+| Reason | Very deep offsets causing excessive reads |
+| Change | Temporarily require a narrower date range |
+| Approval | Application owner and incident commander |
+| Possible side effects | Fewer historical rows visible in interactive UI |
+| Rollback trigger | Required business workflow cannot be completed |
+| Owner and review | Named owner, expiry, and re-evaluation |
+
+**Never run `DBCC FREEPROCCACHE`, `DBCC DROPCLEANBUFFERS`, or restart SQL Server as a routine pagination fix.** Those actions affect unrelated workloads and do not correct the page-navigation algorithm.
+
+---
+
+## 13. Step 8 — Prove the permanent correction
+
+### Example before/after benchmark
+
+| Metric | OFFSET Page 1000 | Keyset after known anchor |
+|---|---:|---:|
+| Records returned | 50 | 50 |
+| Logical reads | 68,000 | 180 |
+| SQL elapsed time | 11.8 sec | 0.095 sec |
+| API p95 latency | 12.4 sec | 0.24 sec |
+| Duplicate/missing IDs in static test | Not observed | Not observed |
+
+*Illustrative values only. Keyset performance assumes a useful anchor and supporting ordered access path. A direct page-number jump is not covered by this comparison.*
+
+### Minimum production verification
+
+1. Benchmark the **same filters, tenant, sort and page size** before and after.
+2. Compare shallow and deep sequential navigation with equivalent concurrency.
+3. Verify exact returned IDs and sort order for a stable test dataset.
+4. Test repeated timestamps and the final page, empty page, and page-size boundaries.
+5. Test inserts, deletes, and updates under the documented consistency contract.
+6. Confirm any additional index does not harm inserts/updates/deletes or increase storage and log overhead beyond approved limits.
+7. Confirm application p50/p95, SQL duration, logical reads, timeout rate, and API error rate.
+8. Track query behavior as the table grows beyond the current dataset size.
+
+### Example acceptance criteria (set to match actual business targets)
+
+- Page 1 p95 below 300 ms.
+- Deep **sequential** page p95 below 500 ms with an available anchor.
+- Identical order IDs and order on static data across two implementations.
+- No page-to-page duplicate IDs under the agreed test conditions.
+- No unacceptable increase in order-insert or order-update latency.
+
+*Targets above are hypothetical, not SQL Server product guarantees.*
+
+---
+
+## 14. Hands-on DBA lab: reproduce the issue in a test database
+
+The following **optional lab** creates a small synthetic table in a disposable **nonproduction** database. Do not run it in a production database or one with similarly named real objects.
+
+### SQL Script 15 — Create disposable demonstration data (nonproduction only)
+
+```sql
+/*
+CASE 008 - SCRIPT 15
+PURPOSE: Build 100,000 fake orders in a lab database.
+CHANGES DATA: YES -- NONPRODUCTION ONLY.
+WARNING: Do not run against a production database.
+This lab intentionally does not match every production index.
+*/
+IF OBJECT_ID(N'dbo.PaginationLabOrders', N'U') IS NOT NULL
+    THROW 50002, 'Lab table exists. Use a fresh test database.', 1;
+
+CREATE TABLE dbo.PaginationLabOrders
+(
+    OrderID bigint NOT NULL CONSTRAINT PK_PaginationLabOrders
+        PRIMARY KEY CLUSTERED,
+    OrderDate datetime2(3) NOT NULL,
+    CustomerID int NOT NULL,
+    TotalAmount decimal(12,2) NOT NULL
+);
+
+;WITH Digits AS
+(
+    SELECT d.n
+    FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9)) AS d(n)
+),
+Numbers AS
+(
+    SELECT TOP (100000)
+        ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) AS rn
+    FROM Digits a
+    CROSS JOIN Digits b
+    CROSS JOIN Digits c
+    CROSS JOIN Digits d
+    CROSS JOIN Digits e
+)
+INSERT dbo.PaginationLabOrders
+    (OrderID, OrderDate, CustomerID, TotalAmount)
+SELECT
+    CONVERT(bigint, rn),
+    DATEADD(minute, CONVERT(int, rn / 5),
+            CONVERT(datetime2(3), '2025-01-01T00:00:00')),
+    CONVERT(int, rn % 5000) + 1,
+    CONVERT(decimal(12,2), (rn % 9000) / 10.0)
+FROM Numbers;
+
+SELECT COUNT_BIG(*) AS LabRowCount
+FROM dbo.PaginationLabOrders;
+```
+
+**Lab observation:** You should have 100,000 rows with duplicate timestamps (five or more rows can share the same minute). This makes the composite tie-breaker visible.
+
+### SQL Script 16 — Compare both algorithms against lab data
+
+```sql
+/*
+CASE 008 - SCRIPT 16
+PURPOSE: Compare OFFSET and keyset in staging.
+SAFETY: SELECT only; reads the test table.
+Run with actual execution plan if useful.
+*/
+DECLARE @PageSize int = 50;
+DECLARE @Offset bigint = 49950;
+
+SET STATISTICS IO ON;
+SET STATISTICS TIME ON;
+
+PRINT 'OFFSET page 1000';
+SELECT OrderID, OrderDate, CustomerID, TotalAmount
+FROM dbo.PaginationLabOrders
+ORDER BY OrderDate DESC, OrderID DESC
+OFFSET @Offset ROWS FETCH NEXT @PageSize ROWS ONLY;
+
+PRINT 'FIRST page for keyset';
+SELECT TOP (@PageSize)
+    OrderID, OrderDate, CustomerID, TotalAmount
+FROM dbo.PaginationLabOrders
+ORDER BY OrderDate DESC, OrderID DESC;
+
+SET STATISTICS IO OFF;
+SET STATISTICS TIME OFF;
+```
+
+**Instructor note:** This lab's immediate keyset example retrieves the **first** page, not page 1000. To compare page 1000 *fairly*, you must provide the keyset query with the real anchor from page 999 or test adjacent pages via Script 14. Keyset's advantage is continuation from an already known position, not free random jumping.
+
+### SQL Script 17 — Test an ordered lab index (nonproduction only)
+
+```sql
+/*
+CASE 008 - SCRIPT 17
+PURPOSE: Observe impact of an ordered covering index.
+CHANGES SCHEMA: YES -- NONPRODUCTION LAB ONLY.
+*/
+CREATE NONCLUSTERED INDEX IX_PaginationLabOrders_Date_ID
+ON dbo.PaginationLabOrders (OrderDate DESC, OrderID DESC)
+INCLUDE (CustomerID, TotalAmount);
+
+-- Re-run Script 16 and compare plan, reads and elapsed time.
+-- Clean up only in the disposable lab database:
+-- DROP TABLE dbo.PaginationLabOrders;
+```
+
+**Pause and inspect:** After adding the index, does OFFSET become cheaper? Does its cost still rise at deep pages? What happens to keyset continuation when you provide the cursor? What extra maintenance will a similar production index impose on order inserts?
+
+---
+
+## 15. Common mistakes to avoid
+
+**Mistake 1: Returning only 50 rows must be cheap.** False. SQL may still sort, scan, skip, and perform lookups for many rows.
+
+**Mistake 2: Replacing OFFSET with `WHERE OrderDate < @date`.** Incomplete. Duplicate timestamps can cause missing rows. Add a unique tie-breaker and matching comparison.
+
+**Mistake 3: Using `ORDER BY OrderDate` only.** Nonunique ordering gives unstable page boundaries.
+
+**Mistake 4: Dropping the tenant/customer filter from the next-page query.** This changes semantics and potentially exposes data. Bind the same filter set each time.
+
+**Mistake 5: Claiming keyset makes direct Page 1000 jumps instantaneous.** A cursor needs a known anchor; jumping to arbitrary ordinals requires an additional strategy.
+
+**Mistake 6: Creating indexes without testing writes.** Read gains can introduce storage and insert/update overhead.
+
+**Mistake 7: Treating a changing data set as frozen.** Define whether the product displays a live feed or a consistent report snapshot.
+
+---
+
+## 16. One-page emergency DBA quick-fix card
+
+**Problem:** Page 1 is fast; later pages time out.
+
+**Run first:**
+
+1. Capture actual `@PageNumber`, `@PageSize`, filters, sort keys, and API timing.
+2. Inspect the current index design (Script 05).
+3. Benchmark Page 1 and a representative deep page with `STATISTICS IO/TIME` (Scripts 03–04; staging).
+4. Review actual plans for scans, Sort, Top, key lookups, and rows processed.
+5. Retrieve query history from Query Store (Scripts 06–07).
+6. Test composite keyset continuation (Scripts 08–09) with the same filters.
+7. Test the proposed index only in a representative environment (Script 11).
+8. Verify adjacent page correctness (Script 14), concurrent-write expectations, and API p95.
+
+**Likely finding → next step**
+
+| Evidence | Likely issue | Next move |
+|---|---|---|
+| Logical reads scale sharply with OFFSET | Row-skipping cost | Keyset for sequential navigation |
+| Sort of large candidate set | Missing matching ordered access path | Benchmark an appropriate index |
+| Lots of key lookups | Noncovering index | Evaluate narrow INCLUDE columns |
+| Same date produces inconsistent pages | Nonunique sort | Add unique OrderID tie-breaker |
+| SQL is fast; API remains slow | Client fetch/render/count | Instrument app and network |
+| Users require jump to arbitrary page | UX/product contract | Anchor or snapshot strategy |
+| High write regressions after new index | Index maintenance overhead | Redesign or roll back index |
+
+**Permanent fix:** Choose an algorithm/index combination that matches actual navigation patterns. Measure both read and write effects.
+
+**Verification:** Compare response time, SQL logical reads, plan shape, returned IDs, ordering, throughput, and error rate under equivalent business conditions.
+
+> **Final field note:** You can't avoid doing work that the business truly requires. But you can avoid making SQL Server count the same 49,950 rows every time someone clicks Next. The trick is knowing where you left off—and proving the next page contains exactly the right orders.
+
+---
+
+## 17. Instructor's closing discussion
+
+This chapter is not about memorizing one clever WHERE clause. It's about learning to recognize when the application asks the database for a position (`Page 1000`) and when it really needs a continuation (`the next 50 orders`). Those are different contracts.
+
+A strong DBA checks the execution plan, validates the filtering and security boundary, reviews concurrency effects, and negotiates the application experience with the product team. Only then does the DBA create or change an index.
+
+**Remember the production sequence:**
+
+**Find the offset → Measure the work → Inspect the ordered index → Test a known cursor → Preserve correctness → Deploy safely → Verify under load.**
+
+**Editorial status:** Practical manuscript draft; scripts and performance claims must be lab-tested against the target engine version, schema, data distribution, permissions, and application requirements before publication or production use.
+
+
+---
 <a id="case-009"></a>
 ### Case 009 — Date-Range Searches Ignore an Available Index
 
