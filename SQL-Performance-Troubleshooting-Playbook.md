@@ -5923,7 +5923,834 @@ A strong DBA checks the execution plan, validates the filtering and security bou
 4. **Mitigate safely.** Reduce affected search range temporarily without changing semantics if approved. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
 5. **Apply lasting correction.** Replace functions on the filtered column with SARGable `>= @Start AND < @End` range logic and validate index design. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
 6. **Verify and close.** Compare read counts, plan shape and boundary-date correctness including time zones and midnight cases. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+---
 
+# Case 009 — Date-Range Searches Ignore an Available Index
+
+
+**Applies to:** SQL Server on-premises, SQL Server on Azure Virtual Machines, hybrid deployments, Azure SQL Database, and Azure SQL Managed Instance  
+**Demand estimate:** Very High (editorial estimate, not measured keyword volume)  
+**Primary symptom:** A date-filtered query scans a large table or index despite an apparently suitable date index.
+
+> **The five-minute DBA takeaway:** Don't immediately create another index. Check the exact filter, the parameter data types, the actual execution plan's *Seek Predicates* versus residual *Predicate*, and how many pages the query reads. Rewrite the search using correct date types and a half-open range; only then decide whether a different index is justified.
+
+---
+
+## 1. The 9:40 AM mystery — “We already have an index!”
+
+It's a busy morning. The Finance team reports that the Order Search screen now takes 18 seconds whenever someone chooses a month. The application team says no major changes were made to the report. An index already exists on `OrderDate`, so everybody assumes SQL Server is ignoring it.
+
+The developer joins your call:
+
+> “We created an index on OrderDate last year. Why is SQL Server scanning millions of orders just to find October's orders?”
+
+You pull up the SQL statement. It contains this familiar-looking expression:
+
+```sql
+WHERE CONVERT(char(7), OrderDate, 120) = '2026-10'
+```
+
+Aha. The application is converting each order date into a formatted year-month string before comparing it with the search value. That might make the query harder for the optimizer to satisfy using a simple index range lookup.
+
+Before announcing victory, though, you ask a senior-DBA question: **“Does the plan really scan because of that expression, or would a scan still be cheaper for this particular month?”**
+
+That is the investigation we're going to conduct together.
+
+### Incident snapshot (illustrative, not an actual customer record)
+
+| Metric | Normal target | During incident |
+|---|---:|---:|
+| Search response p95 | 450 ms | 18.2 sec |
+| Rows in `dbo.SalesOrders` | — | 28 million |
+| Logical reads for monthly search | Under 5,000 (target) | 325,000 |
+| SQL Server CPU | Normal baseline | Moderate |
+| Existing date index | Present | Present, but ineffective for this query |
+
+The story isn't “SQL Server hates indexes.” The story is that **an index is useful only when its design and the query's access pattern work together.**
+
+---
+
+## 2. A quick, practical explanation of SARGability
+
+Imagine a library whose books are arranged by publication date.
+
+If you ask, “Show me books dated October 2026,” the librarian can go straight to the first October book and stop after the last October book.
+
+But what if you ask the librarian to take *every* book, rewrite its date as a seven-character string, and then compare the string with `2026-10`? The library still has a date index, but your request makes finding the answer unnecessarily complicated.
+
+This is the idea behind **SARGability**—a *Search ARGumentable* predicate. A SARGable condition is structured so SQL Server can potentially use an index efficiently to locate the matching range.
+
+These two expressions express the same October 2026 period **when `OrderDate` uses the assumed date/time semantics**, but may lead to different access methods:
+
+```sql
+-- Potentially expensive: a function applied to the column.
+WHERE CONVERT(char(7), OrderDate, 120) = '2026-10';
+
+-- Usually more index-friendly: direct comparison to boundaries.
+WHERE OrderDate >= '2026-10-01'
+  AND OrderDate <  '2026-11-01';
+```
+
+**Nuance that matters:** A SARGable predicate does *not* guarantee an Index Seek. A scan can be the correct choice when most rows qualify, the index lacks needed columns, or lookup costs exceed the cost of scanning. Also, certain expressions such as some `CONVERT(date, datetime_column)` predicates have special optimizations: don't label every column conversion automatically unseekable. Inspect the *actual plan*.
+
+### The two things we're trying to prove
+
+1. **Access-path problem:** The predicate prevents or discourages a selective, ordered index access path.
+2. **Business-logic problem:** A rewrite must return **exactly the same relevant records**, including the first and last possible timestamps and the intended time-zone convention.
+
+A fast query that omits midnight orders is not a fix. It's a bug with impressive benchmark numbers.
+
+---
+
+## 3. The DBA's incident plan: six steps, no guesswork
+
+1. **Confirm the scope** — Which search, dates, users and deployment window are affected? Record query text, parameter types, response p95, and a healthy comparison period.
+2. **Collect evidence** — Inspect schema, existing indexes, Query Store history, actual plan, logical reads, CPU and duration.
+3. **Prove the cause** — Compare the original expression with a typed, half-open date range on the same data and parameters.
+4. **Mitigate safely** — Use an approved smaller search window only if it preserves agreed business requirements; never silently omit data.
+5. **Fix permanently** — Correct SQL and parameter binding, then test targeted index/statistics changes only if needed.
+6. **Verify thoroughly** — Validate date boundaries, time-zone handling, query results, logical reads, p95 latency, and write-workload impact.
+
+**Production safety:** Scripts 01–11 and 13–14 below are read-only, though benchmark SELECTs can be resource-intensive. Script 12 shows a *disabled* DDL change for staging; Script 15 shows *disabled* statistics maintenance. Avoid running expensive scans on production solely to collect a benchmark; use a representative test environment whenever possible.
+
+---
+
+## 4. Step 1 — Confirm we're looking at the right database and column
+
+Start by checking the database context, version, and the real data type of the searched column. A surprising number of investigations go sideways because someone tests a `datetime2` column in staging while production has a string column—or because the application's date represents a different time zone.
+
+### SQL Script 01 — Environment and column definition
+
+```sql
+/*
+CASE 009 — SCRIPT 01
+PURPOSE: Confirm environment and the type of the searched column.
+RUN ON: All target platforms; run in the affected database.
+SAFETY: Read-only.
+ASSUMED TABLE: dbo.SalesOrders (replace with your real table).
+*/
+SELECT
+    DB_NAME() AS DatabaseName,
+    SERVERPROPERTY('ProductVersion') AS ProductVersion,
+    SERVERPROPERTY('EngineEdition') AS EngineEdition,
+    SYSUTCDATETIME() AS CaptureTimeUTC;
+
+SELECT
+    s.name AS SchemaName,
+    t.name AS TableName,
+    c.name AS ColumnName,
+    ty.name AS DataType,
+    c.max_length,
+    c.scale,
+    c.is_nullable
+FROM sys.tables AS t
+JOIN sys.schemas AS s ON s.schema_id = t.schema_id
+JOIN sys.columns AS c ON c.object_id = t.object_id
+JOIN sys.types AS ty ON ty.user_type_id = c.user_type_id
+WHERE t.object_id = OBJECT_ID(N'dbo.SalesOrders')
+  AND c.name = N'OrderDate';
+```
+
+**How to read it:** If `OrderDate` is `datetime2(3)`, that gives us millisecond-resolution timestamps; `datetime` and `datetimeoffset` have different storage and conversion details. **Do not convert everything to strings just because the UI displays a date as text.** The API should ideally send typed parameters that match the column's intended semantics.
+
+### SQL Script 02 — Inspect the indexes that already exist
+
+```sql
+/*
+CASE 009 — SCRIPT 02
+PURPOSE: Identify index key order and included columns.
+SAFETY: Read-only; database catalog metadata.
+RUN ON: All target platforms, in the affected database.
+*/
+SELECT
+    i.name AS IndexName,
+    i.type_desc,
+    i.is_disabled,
+    ic.key_ordinal,
+    ic.is_included_column,
+    c.name AS ColumnName,
+    ic.is_descending_key
+FROM sys.indexes AS i
+JOIN sys.index_columns AS ic
+    ON ic.object_id = i.object_id AND ic.index_id = i.index_id
+JOIN sys.columns AS c
+    ON c.object_id = ic.object_id AND c.column_id = ic.column_id
+WHERE i.object_id = OBJECT_ID(N'dbo.SalesOrders')
+ORDER BY i.index_id, ic.is_included_column, ic.key_ordinal, ic.index_column_id;
+```
+
+**DBA interpretation:** An index beginning with `OrderDate` may support a date range directly. But an index whose first key is `CustomerID` and second key is `OrderDate` serves a different pattern; it often works best when the query also filters by `CustomerID`. Included columns help avoid lookups but do not extend the seekable key range.
+
+**Pause & inspect:** Can you identify the index's leading key column? Is it really appropriate for *this* filter, or is it merely an index that happens to contain `OrderDate` somewhere?
+
+---
+
+## 5. Step 2 — Find the actual query and its historical performance
+
+The developer's pasted SQL is not always identical to the command the driver sends. The application may use `nvarchar` instead of `datetime2`, inject a conversion, or add tenant and status filters. Use the captured statement and its Query Store history to avoid tuning an imaginary query.
+
+### SQL Script 03 — Find likely statements in Query Store
+
+```sql
+/*
+CASE 009 — SCRIPT 03
+PURPOSE: Find queries referring to the affected table.
+PREREQUISITE: Query Store enabled and capturing the workload.
+SAFETY: Read-only.
+IMPORTANT: Confirm the actual query_id before using it.
+*/
+DECLARE @Pattern nvarchar(250) = N'%SalesOrders%';
+
+SELECT TOP (30)
+    q.query_id,
+    q.query_hash,
+    LEFT(qt.query_sql_text, 1500) AS QueryText
+FROM sys.query_store_query AS q
+JOIN sys.query_store_query_text AS qt
+    ON qt.query_text_id = q.query_text_id
+WHERE qt.query_sql_text LIKE @Pattern
+ORDER BY q.query_id DESC;
+```
+
+**What to look for:** Does the Query Store text contain `CONVERT`, `FORMAT`, `DATEDIFF`, `YEAR`/`MONTH`, or some other expression applied to the date column? Is there an implicit parameter conversion? Does the query apply additional equality filters that could make an index scan understandable?
+
+### SQL Script 04 — Compare duration, CPU and reads for the selected query
+
+```sql
+/*
+CASE 009 — SCRIPT 04
+PURPOSE: Compare plans and weighted averages for one query.
+PREREQUISITES: Query Store data and permissions.
+SAFETY: Read-only.
+NOTES:
+- Replace the example query_id.
+- Query Store duration and CPU use microseconds.
+- Average logical I/O reads are 8-KB pages.
+- Historical intervals are aggregates, NOT one execution.
+*/
+DECLARE @QueryId bigint = 1832;
+
+SELECT
+    p.plan_id,
+    SUM(rs.count_executions) AS Executions,
+    CAST(SUM(rs.avg_duration * rs.count_executions)
+        / NULLIF(SUM(rs.count_executions), 0) / 1000.0
+        AS decimal(18,2)) AS AvgDuration_MS,
+    CAST(SUM(rs.avg_cpu_time * rs.count_executions)
+        / NULLIF(SUM(rs.count_executions), 0) / 1000.0
+        AS decimal(18,2)) AS AvgCPU_MS,
+    CAST(SUM(rs.avg_logical_io_reads * rs.count_executions)
+        / NULLIF(SUM(rs.count_executions), 0)
+        AS decimal(18,1)) AS AvgLogicalReadPages
+FROM sys.query_store_plan AS p
+JOIN sys.query_store_runtime_stats AS rs
+    ON rs.plan_id = p.plan_id
+JOIN sys.query_store_runtime_stats_interval AS ri
+    ON ri.runtime_stats_interval_id = rs.runtime_stats_interval_id
+WHERE p.query_id = @QueryId
+  AND rs.execution_type = 0
+  AND ri.start_time >= DATEADD(day, -7, SYSUTCDATETIME())
+GROUP BY p.plan_id
+ORDER BY AvgDuration_MS DESC;
+```
+
+**Example output (fictional):**
+
+| Plan ID | Executions | Average duration | Avg logical read pages |
+|---:|---:|---:|---:|
+| 744 | 3,200 | 14,820 ms | 325,000 |
+| 701 | 2,900 | 410 ms | 2,600 |
+
+This difference is strong evidence for further plan comparison, not absolute proof that the expression is the only cause. Check date-range size, parameter values, concurrent workload, plan differences, and any schema changes.
+
+**DBA field note:** When the filter is monthly, compare the *same month and same customer scope*. February and December may have radically different selectivity. An unfair comparison can make a poor fix look good.
+
+---
+
+## 6. Step 3 — Reproduce original query behavior in a controlled environment
+
+Here is an illustrative query using the problematic pattern. It deliberately converts each row's `OrderDate` to a year-month string. Use the real application SQL when diagnosing a real case, not this example blindly.
+
+### SQL Script 05 — Baseline the original query
+
+```sql
+/*
+CASE 009 — SCRIPT 05
+PURPOSE: Capture baseline logical reads, CPU and elapsed time.
+RUN ON: Staging/test database with realistic data volume.
+SAFETY: SELECT only, but may scan many pages and be expensive.
+ASSUMED COLUMNS: OrderID, OrderDate, TotalAmount.
+*/
+DECLARE @MonthKey char(7) = '2026-10';
+
+SET STATISTICS IO ON;
+SET STATISTICS TIME ON;
+
+SELECT COUNT_BIG(*) AS OrdersInMonth,
+       SUM(TotalAmount) AS SalesAmount
+FROM dbo.SalesOrders
+WHERE CONVERT(char(7), OrderDate, 120) = @MonthKey;
+
+SET STATISTICS TIME OFF;
+SET STATISTICS IO OFF;
+```
+
+In SSMS, read the **Messages** tab for `logical reads`, `physical reads`, `CPU time`, and `elapsed time`. Capture the **actual execution plan** in staging (SSMS: *Include Actual Execution Plan*, Ctrl+M) and inspect the filter operators.
+
+### Example output (fictional)
+
+```text
+Table 'SalesOrders'. Scan count 1, logical reads 325000,
+physical reads 0, read-ahead reads 0.
+SQL Server Execution Times: CPU time = 7600 ms, elapsed time = 12300 ms.
+```
+
+The `physical reads 0` line does **not** mean this query is cheap. A scan can read hundreds of thousands of pages from memory. The real question is whether the query needs to examine that many pages to return October's totals.
+
+### What to inspect in the actual execution plan
+
+| Plan attribute | What it tells you | Why it matters |
+|---|---|---|
+| Index Scan / Table Scan | Broad access path | The engine may inspect far more rows than needed |
+| Index Seek | Ordered access into an index | Potentially effective, but check range width and residual filtering |
+| Seek Predicates | What narrowed the index access | Ideally contains `OrderDate >= ... AND OrderDate < ...` |
+| Predicate (residual) | What is filtered after row retrieval | A row-by-row expression may still be doing expensive work |
+| Actual Rows Read | Rows visited to satisfy the operator | Can be much larger than rows returned |
+| Actual vs Estimated Rows | Optimizer estimation quality | Big mismatches can cause poor access and join choices |
+| Key Lookup | Additional row fetches | Many lookups can make a scan cheaper |
+| Plan-affecting conversion | Type conversion affecting estimates/seeks | Check parameter and column data types |
+
+**Important distinction:** A plan shape is evidence, not a verdict. Even an Index Seek might read millions of rows if the specified range is broad. A scan can be the optimizer's correct decision for a low-selectivity predicate.
+
+### SQL Script 06 — Optional actual plan in staging
+
+```sql
+/*
+CASE 009 — SCRIPT 06
+PURPOSE: Capture actual plan XML for a controlled test.
+RUN ON: Staging only, or an approved low-impact reproduction.
+CAUTION: Executes the query and may be resource-intensive.
+*/
+DECLARE @MonthKey char(7) = '2026-10';
+
+SET STATISTICS XML ON;
+SELECT COUNT_BIG(*) AS OrdersInMonth,
+       SUM(TotalAmount) AS SalesAmount
+FROM dbo.SalesOrders
+WHERE CONVERT(char(7), OrderDate, 120) = @MonthKey;
+SET STATISTICS XML OFF;
+```
+
+Do not enable actual-plan capture indiscriminately for every query on a busy production system. Start with Query Store's compiled plans and controlled experiments.
+
+---
+
+## 7. Step 4 — Rewrite the search as a typed, half-open range
+
+Instead of transforming every stored timestamp into text, transform the user's month choice into two boundaries **once**, before executing the query.
+
+For October 2026, the boundaries are:
+
+- Start: `2026-10-01 00:00:00` (included)
+- End: `2026-11-01 00:00:00` (excluded)
+
+This captures all timestamps on October 31 regardless of the column's fractional-second precision. It also avoids the dangerous end-of-day trick of hard-coding `23:59:59.997` or `23:59:59.999`.
+
+### SQL Script 07 — Candidate corrected query
+
+```sql
+/*
+CASE 009 — SCRIPT 07
+PURPOSE: Search a month using typed half-open boundaries.
+RUN ON: Staging first; SELECT only.
+ASSUMPTION: OrderDate stores timestamps in the same time
+            convention as the chosen boundaries.
+*/
+DECLARE @StartDate datetime2(3) = '2026-10-01T00:00:00.000';
+DECLARE @EndExclusive datetime2(3) = '2026-11-01T00:00:00.000';
+
+SET STATISTICS IO ON;
+SET STATISTICS TIME ON;
+
+SELECT COUNT_BIG(*) AS OrdersInMonth,
+       SUM(TotalAmount) AS SalesAmount
+FROM dbo.SalesOrders
+WHERE OrderDate >= @StartDate
+  AND OrderDate <  @EndExclusive;
+
+SET STATISTICS TIME OFF;
+SET STATISTICS IO OFF;
+```
+
+**Why this may help:** The optimizer can match the predicate to ordered `OrderDate` keys directly. An appropriate index may allow a limited range scan or seek rather than inspecting unrelated periods.
+
+**Why it might not help much:** If October contains most of the table, the query needs to read a lot of data regardless. If the index doesn't cover `TotalAmount`, many lookups might be more expensive than scanning. If the application sends other predicates, index key order may matter more than this rewrite.
+
+### Example controlled comparison (fictional)
+
+| Measure | Original conversion | Typed half-open range |
+|---|---:|---:|
+| Orders returned | 86,240 | 86,240 |
+| Total sales | $12.4m | $12.4m |
+| Logical reads | 325,000 | 3,100 |
+| CPU time | 7,600 ms | 140 ms |
+| Elapsed SQL time | 12,300 ms | 230 ms |
+| Access path | Large scan | Selective index range access |
+
+The goal isn't to achieve these exact numbers. The goal is to *measure the improvement on your real workload*, without changing the answer returned to the application.
+
+---
+
+## 8. Step 5 — Match parameter types to the column and test the actual application call
+
+A query can be correct in SSMS and still perform poorly if the application sends a differently typed parameter or an unexpected time zone. `OrderDate` might be `datetime`, `datetime2`, or `datetimeoffset`; the correct comparison values must be compatible with its type and meaning.
+
+### SQL Script 08 — A parameterized example with explicit types
+
+```sql
+/*
+CASE 009 — SCRIPT 08
+PURPOSE: Reproduce a typed application-style call.
+RUN ON: Staging first.
+IMPORTANT: Match actual column precision and app parameters.
+*/
+DECLARE @FromDate datetime2(3) = '2026-10-01T00:00:00.000';
+DECLARE @ToDate   datetime2(3) = '2026-11-01T00:00:00.000';
+
+EXEC sys.sp_executesql
+    N'SELECT COUNT_BIG(*) AS OrderCount
+      FROM dbo.SalesOrders
+      WHERE OrderDate >= @FromDate
+        AND OrderDate <  @ToDate;',
+    N'@FromDate datetime2(3), @ToDate datetime2(3)',
+    @FromDate = @FromDate,
+    @ToDate = @ToDate;
+```
+
+**DBA discussion:** The driver should bind date parameters as date/time types rather than formatting them into strings. But `datetime2(3)` is *our example type*, not a universal requirement. Check the production column and application driver. Also inspect the actual plan for `CONVERT_IMPLICIT` warnings and type conversions on the **indexed column**.
+
+### SQL Script 09 — Examine statistics on the date column
+
+```sql
+/*
+CASE 009 — SCRIPT 09
+PURPOSE: Inspect statistics modification and refresh history.
+SAFETY: Read-only.
+NOTE: Metadata visibility depends on permissions.
+*/
+SELECT
+    s.name AS StatisticName,
+    c.name AS LeadingColumn,
+    p.last_updated,
+    p.rows,
+    p.rows_sampled,
+    p.modification_counter
+FROM sys.stats AS s
+JOIN sys.stats_columns AS sc
+    ON sc.object_id = s.object_id
+   AND sc.stats_id = s.stats_id
+   AND sc.stats_column_id = 1
+JOIN sys.columns AS c
+    ON c.object_id = sc.object_id
+   AND c.column_id = sc.column_id
+OUTER APPLY sys.dm_db_stats_properties(s.object_id, s.stats_id) AS p
+WHERE s.object_id = OBJECT_ID(N'dbo.SalesOrders')
+  AND c.name = N'OrderDate'
+ORDER BY s.name;
+```
+
+If row estimates are badly wrong, inspect relevant statistics and the distribution of date values. Don't run a blanket `UPDATE STATISTICS` on every table out of habit; refresh only when the evidence supports it and assess the potential for plan changes.
+
+---
+
+## 9. Step 6 — Verify tricky date boundaries (including midnight)
+
+This is where good DBAs protect the business from a deceptively fast bug.
+
+Suppose a customer placed an order at `2026-10-31 23:59:59.9999999`. A careless end-of-month filter could exclude it. The half-open October range should include it but exclude an order recorded exactly at `2026-11-01 00:00:00`.
+
+### SQL Script 10 — A small self-contained boundary test
+
+```sql
+/*
+CASE 009 — SCRIPT 10
+PURPOSE: Prove inclusive start / exclusive end behavior.
+SAFETY: Read-only; uses an in-memory VALUES set.
+*/
+DECLARE @StartDate datetime2(7) = '2026-10-01T00:00:00';
+DECLARE @EndExclusive datetime2(7) = '2026-11-01T00:00:00';
+
+WITH Examples AS
+(
+    SELECT CAST(v.OrderMoment AS datetime2(7)) AS OrderMoment
+    FROM (VALUES
+      ('2026-09-30T23:59:59.9999999'),
+      ('2026-10-01T00:00:00.0000000'),
+      ('2026-10-31T23:59:59.9999999'),
+      ('2026-11-01T00:00:00.0000000')
+    ) AS v(OrderMoment)
+)
+SELECT
+    OrderMoment,
+    CASE WHEN OrderMoment >= @StartDate
+           AND OrderMoment < @EndExclusive
+         THEN 'INCLUDED' ELSE 'EXCLUDED'
+    END AS OctoberResult
+FROM Examples
+ORDER BY OrderMoment;
+```
+
+**Expected:** September's final moment = excluded; October's first and final moments = included; November's first moment = excluded.
+
+### What about time zones and daylight saving time?
+
+If your database stores UTC but the user selects “October” in New York local time, `2026-10-01 00:00 UTC` is not necessarily the start of October **in New York**. Convert the two **local calendar boundaries separately** into UTC, then compare the UTC column to those UTC boundaries.
+
+### SQL Script 11 — Correctly form local-to-UTC boundaries (read-only)
+
+```sql
+/*
+CASE 009 — SCRIPT 11
+PURPOSE: Convert local month boundaries to UTC.
+RUN ON: SQL Server 2016+, Azure SQL Database, Managed Instance.
+SAFETY: Read-only.
+
+ASSUMPTION: OrderDateUTC stores UTC datetime2 values.
+TIME ZONE: Example uses Windows zone 'Eastern Standard Time'.
+WHY TWO CONVERSIONS? DST can change the UTC offset
+                       between the start and end dates.
+*/
+DECLARE @LocalStart datetime2(0) = '2026-10-01T00:00:00';
+DECLARE @LocalEnd   datetime2(0) = '2026-11-01T00:00:00';
+
+DECLARE @StartUTC datetime2(0) =
+    CAST((@LocalStart AT TIME ZONE 'Eastern Standard Time'
+          AT TIME ZONE 'UTC') AS datetime2(0));
+
+DECLARE @EndUTC datetime2(0) =
+    CAST((@LocalEnd AT TIME ZONE 'Eastern Standard Time'
+          AT TIME ZONE 'UTC') AS datetime2(0));
+
+SELECT @StartUTC AS StartUTC, @EndUTC AS EndExclusiveUTC;
+
+/* Example usage; replace OrderDateUTC with real column:
+SELECT COUNT_BIG(*)
+FROM dbo.SalesOrders
+WHERE OrderDateUTC >= @StartUTC
+  AND OrderDateUTC <  @EndUTC;
+*/
+```
+
+**Critical note:** `AT TIME ZONE` applies time-zone rules that can change over time; verify the business's required time-zone policy, daylight-saving transitions, and historical calendar rules. `datetimeoffset` columns require deliberate offset-aware comparisons. Avoid wrapping the stored date column in `AT TIME ZONE` inside a high-volume filter when you can convert the boundaries once instead.
+
+---
+
+## 10. Step 7 — If the predicate is fixed but performance is still poor
+
+The next mistake is assuming that a perfectly written range filter guarantees a fast query. Let's consider the remaining branches.
+
+| Evidence | What may be happening | Next action |
+|---|---|---|
+| Half-open range, yet table scan remains | Month contains most rows, or scan is cheaper | Check selectivity and compare true I/O and CPU costs |
+| Seek plus huge residual predicate | Only some conditions are seekable | Inspect `Seek Predicates` and residual `Predicate` separately |
+| Seek plus thousands of key lookups | Index doesn't cover selected columns | Test a covering index with write-cost measurement |
+| Seek uses wrong leading key | Existing index is keyed for a different workload | Reconsider index key order using real filters |
+| Estimates are far below actual | Statistics/data skew or parameter sensitivity | Inspect histograms, parameters, plan variants |
+| SQL is fast but API remains slow | Fetch, rendering, connection or network delay | Compare server-only and end-to-end timings |
+| Reads increase after adding an index | New index changes plan or lookups | Compare plans; roll back if regression verified |
+| Query only slow on large periods | Actual workload demand grows with selectivity | Consider summary tables, partition-aware design, or alternate user experience |
+
+### Optional index design — staging and approval only
+
+A narrow index might support a monthly aggregation. But choose the index keys and included columns based on the real WHERE, JOIN, GROUP BY and SELECT clauses.
+
+### SQL Script 12 — Candidate index (disabled by default)
+
+```sql
+/*
+CASE 009 — SCRIPT 12
+PURPOSE: Illustrate an index supporting a selective date range.
+WARNING: DDL changes the database; requires approval.
+RUN ON: Representative staging environment FIRST.
+REVIEW: Existing indexes, storage, inserts/updates, maintenance.
+ROLLBACK: DROP the test index under an approved change.
+
+CREATE NONCLUSTERED INDEX IX_SalesOrders_OrderDate_Case009
+ON dbo.SalesOrders (OrderDate)
+INCLUDE (TotalAmount);
+
+-- Approved rollback example:
+-- DROP INDEX IX_SalesOrders_OrderDate_Case009
+-- ON dbo.SalesOrders;
+*/
+```
+
+An index like this may help when the date range is selective and the aggregation only needs `OrderDate` and `TotalAmount`. It might not be the best index for a `CustomerID + date` search or for an analytical scan of the majority of the table. Do **not** add every displayed column to `INCLUDE` without checking storage and write penalties.
+
+### SQL Script 13 — Verify original and corrected query row sets match
+
+```sql
+/*
+CASE 009 — SCRIPT 13
+PURPOSE: Confirm the rewritten filter does not drop or add OrderIDs.
+RUN ON: Representative staging environment.
+SAFETY: SELECT only; can be expensive.
+ASSUMPTION: OrderID uniquely identifies each order.
+*/
+DECLARE @MonthKey char(7) = '2026-10';
+DECLARE @StartDate datetime2(3) = '2026-10-01T00:00:00';
+DECLARE @EndExclusive datetime2(3) = '2026-11-01T00:00:00';
+
+WITH OldRows AS
+(
+    SELECT OrderID FROM dbo.SalesOrders
+    WHERE CONVERT(char(7), OrderDate, 120) = @MonthKey
+),
+NewRows AS
+(
+    SELECT OrderID FROM dbo.SalesOrders
+    WHERE OrderDate >= @StartDate
+      AND OrderDate < @EndExclusive
+)
+SELECT COUNT_BIG(*) AS MissingFromNew
+FROM (SELECT OrderID FROM OldRows
+      EXCEPT
+      SELECT OrderID FROM NewRows) AS Difference;
+
+/* Reverse comparison: records introduced by the rewrite. */
+WITH OldRows AS
+(
+    SELECT OrderID FROM dbo.SalesOrders
+    WHERE CONVERT(char(7), OrderDate, 120) = @MonthKey
+),
+NewRows AS
+(
+    SELECT OrderID FROM dbo.SalesOrders
+    WHERE OrderDate >= @StartDate
+      AND OrderDate < @EndExclusive
+)
+SELECT COUNT_BIG(*) AS UnexpectedInNew
+FROM (SELECT OrderID FROM NewRows
+      EXCEPT
+      SELECT OrderID FROM OldRows) AS Difference;
+```
+
+**How to read this:** `MissingFromNew = 0` is necessary, but not sufficient. Also run the reverse comparison, verify business totals, investigate `NULL` and time-zone semantics, and confirm all required customer/tenant filters are preserved.
+
+### SQL Script 14 — Azure SQL Database resource context
+
+```sql
+/*
+CASE 009 — SCRIPT 14
+PURPOSE: Check whether Azure SQL Database resource caps
+are contributing to slow date searches.
+RUN ON: Azure SQL Database only, in the affected database.
+NOT FOR: Azure SQL Managed Instance.
+SAFETY: Read-only.
+*/
+SELECT TOP (20)
+    end_time,
+    avg_cpu_percent,
+    avg_data_io_percent,
+    avg_log_write_percent,
+    max_worker_percent
+FROM sys.dm_db_resource_stats
+ORDER BY end_time DESC;
+```
+
+For SQL Server on-premises and Azure VMs, use server/VM CPU, storage and memory telemetry. For Azure SQL Managed Instance, monitor instance-level metrics and appropriate platform views instead of assuming Azure SQL Database's `sys.dm_db_resource_stats` is available.
+
+### SQL Script 15 — Targeted statistics maintenance (disabled by default)
+
+```sql
+/*
+CASE 009 — SCRIPT 15
+PURPOSE: Example of statistics maintenance only when
+estimation problems justify it.
+WARNING: Changes database state; may recompile plans.
+APPROVAL: Required. Test on production-like data.
+
+-- Change the statistic name after inspecting sys.stats.
+-- UPDATE STATISTICS dbo.SalesOrders IX_SalesOrders_OrderDate
+-- WITH RESAMPLE;
+
+Do not execute this by habit. Confirm the statistic exists,
+its sampling is appropriate, and a maintenance window or
+safe production plan is in place.
+*/
+```
+
+---
+
+## 11. Step 8 — Immediate mitigation and the permanent fix
+
+Imagine your real investigation demonstrates that a monthly report is scanning 28 million order records because the application formats the indexed date column inside the WHERE clause.
+
+**Immediate containment:** With business approval, temporarily constrain the date range shown by the affected screen *only if the product owner agrees to the reduced scope*. Communicate any limitation clearly. Don't silently change the requested reporting period or hide records.
+
+**Permanent correction:** Replace the column-side formatting predicate with properly typed, half-open ranges; ensure the application sends correct parameters; assess existing indexes and targeted statistics. Confirm the same result set and all applicable business filters.
+
+**Change-control record:** Document the owner, exact SQL/code version, expected improvements, regression risks, monitoring window, rollback owner, and the trigger to back out. If an index was added, measure write throughput, log volume and index storage before declaring success.
+
+### An honest comparison of fixes
+
+| Idea | Good when | Risk / limitation |
+|---|---|---|
+| Rewrite date predicate | Conversion obscures index range | Must preserve original date and time-zone semantics |
+| Correct parameter types | Implicit conversion distorts plan | Driver and column types must be coordinated |
+| Refresh targeted statistics | Estimates shown to be stale | Plans may change and regress other parameter values |
+| Create suitable index | Selective access path missing | Extra storage and write overhead |
+| Change report UX | Huge historic ranges are inherently expensive | Business approval needed |
+| Pre-aggregate report data | Repeated expensive aggregates dominate | Refresh consistency and staleness policy needed |
+| Add more CPU/scale service | Measured capacity limit remains | Doesn't repair wasteful scan logic |
+
+---
+
+## 12. Step 9 — Verify the fix, including edge cases
+
+The best DBA demonstration uses the **same month, user parameters, data snapshot, and concurrency** before and after the change.
+
+### Example before/after results (fictional)
+
+| Verification item | Before | After |
+|---|---:|---:|
+| API search p95 latency | 18.2 seconds | 520 ms |
+| SQL logical read pages | 325,000 | 3,100 |
+| SQL CPU | 7,600 ms | 140 ms |
+| Returned OrderIDs | 86,240 | 86,240 |
+| End-of-month boundary errors | Unknown | 0 in targeted tests |
+| Nightly order insert throughput | Baseline | No material regression |
+
+**Pass criteria:** The result set is the same; the correct time zone and date window are applied; database reads, CPU and duration improve; application p95 meets target; and concurrent writes are not materially harmed.
+
+**Do not conclude victory from a single execution.** Compare at least typical and high-volume months, boundary cases, and realistic concurrency. Record Query Store plan IDs and the tested deployment version.
+
+### Production closure checklist
+
+- [ ] Confirm affected endpoint, time window, parameters and table definition.
+- [ ] Capture a representative original execution plan and logical reads.
+- [ ] Compare actual Seek Predicates, residual predicates and rows read.
+- [ ] Verify the date range meaning (UTC, local, date-only, time precision).
+- [ ] Benchmark the half-open range on representative data.
+- [ ] Confirm both directions of result-set equivalence plus key aggregates.
+- [ ] Confirm appropriate index design and statistics health.
+- [ ] Test large and small date ranges and concurrent read/write workloads.
+- [ ] Monitor application p95, SQL CPU, logical reads and timeouts.
+- [ ] Document owner, rollback and recurring-alert thresholds.
+
+---
+
+## 13. Hands-on lab — Prove the issue without touching production
+
+**Lab objective:** Watch how a date column transformed into a string can change query access patterns and how a typed range can make an index more useful.
+
+**Environment:** A nonproduction database in which creating and dropping objects is permitted. Use appropriately sized *synthetic* data. The following starter is intentionally small and may show *scans* even with a good predicate because a scan is cheaper on a tiny dataset. Scale it gradually in the lab if you need an observable access-method difference.
+
+```sql
+/*
+LAB — SQL Server / Azure SQL Database / Managed Instance.
+NONPRODUCTION ONLY. Creates and inserts into a table.
+Use your own dedicated training database.
+*/
+
+CREATE TABLE dbo.Case009Orders
+(
+    OrderID bigint IDENTITY(1,1) NOT NULL PRIMARY KEY,
+    OrderDate datetime2(3) NOT NULL,
+    TotalAmount decimal(12,2) NOT NULL
+);
+
+;WITH n AS
+(
+    SELECT TOP (10000)
+        ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) - 1 AS rn
+    FROM sys.all_objects AS a
+    CROSS JOIN sys.all_objects AS b
+)
+INSERT dbo.Case009Orders (OrderDate, TotalAmount)
+-- Spread 10,000 rows across more than two years so that
+-- the September 2026 search is selective.
+SELECT DATEADD(HOUR, CONVERT(int,rn) * 2,
+               CAST('2025-01-01T00:00:00' AS datetime2(3))),
+       CAST(25.00 + (rn % 125) AS decimal(12,2))
+FROM n;
+
+CREATE INDEX IX_Case009Orders_OrderDate
+ON dbo.Case009Orders (OrderDate)
+INCLUDE (TotalAmount);
+
+SET STATISTICS IO ON;
+SET STATISTICS TIME ON;
+
+-- Compare actual plan and reads for this expression:
+SELECT COUNT_BIG(*), SUM(TotalAmount)
+FROM dbo.Case009Orders
+WHERE CONVERT(char(7), OrderDate, 120) = '2026-09';
+
+-- Compare with a direct half-open date range:
+SELECT COUNT_BIG(*), SUM(TotalAmount)
+FROM dbo.Case009Orders
+WHERE OrderDate >= '2026-09-01T00:00:00'
+  AND OrderDate <  '2026-10-01T00:00:00';
+
+SET STATISTICS IO OFF;
+SET STATISTICS TIME OFF;
+
+-- Cleanup, only when finished with the dedicated lab:
+-- DROP TABLE dbo.Case009Orders;
+```
+
+**Lab discussion:** This example distributes records across more than two years to make September 2026 a fairly narrow range. Even so, 10,000 rows may be too small for an obvious plan difference. A scan may remain cheaper. Repeat with a larger synthetic dataset and a narrower date window if necessary, and compare actual plan shape and logical reads. Notice how *index usefulness depends on selectivity, plan cost, and returned columns*.
+
+### Pause & inspect — three questions
+
+1. Why might a table scan be correct even with a perfectly SARGable predicate?
+2. Why is `OrderDate < next_day` safer than an artificially chosen `23:59:59.997` boundary?
+3. Why must a reporting date in a user's time zone be converted into **two** UTC boundaries rather than shifting both by a fixed offset?
+
+**Suggested answers:** (1) Large ranges, small tables or expensive lookups may favor scans; (2) timestamp precision varies by data type and shouldn't dictate whether end-of-day records are excluded; (3) daylight-saving or other offset changes may occur between the boundaries.
+
+---
+
+## 14. Emergency DBA quick-fix card (one page)
+
+**Problem:** Date filter performs a scan even though an index exists.
+
+**Start with evidence:** Confirm SQL text and parameter types; inspect actual plan `Seek Predicates`, residual `Predicate`, rows read, logical reads and query-level duration.
+
+**Fast diagnosis:**
+
+- Function on date column? Try equivalent *typed, half-open boundaries* in staging.
+- Implicit conversion on date column? Align driver parameter type with the column.
+- Still scanning? Check selectivity, coverage, leading index keys, statistics and plan cost.
+- Query fast in SQL but slow in the API? Examine client/network/rendering separately.
+- Time-zone report? Convert user calendar bounds to the stored time basis **before** filtering.
+
+**Safe resolution:** Correct date range logic, then approve only tested index/statistics changes. Do not clear the cache or rebuild every index as a reflex.
+
+**Verification:** Same result rows; correct midnight and DST boundaries; improved reads/CPU/p95; no write-side regression; documented rollback.
+
+**One sentence to remember:** **An available index is not the same thing as a usable access path.**
+
+---
+
+## 15. Senior DBA field lesson — The index was never the villain
+
+Back in our fictional incident, the developer originally wanted another index. But the table already had an index on `OrderDate`.
+
+The decisive step was inspecting the SQL and the execution plan together. We saw that the application was converting the date column into text to compare month labels. After testing a typed October range on production-like data, the DBA confirmed the same result rows with a much smaller read footprint.
+
+The permanent solution was not a dramatic server configuration change. It was a better question to the optimizer.
+
+And that's one of the most important habits for a performance engineer: **Don't ask the database to do unnecessary work, then buy more hardware to help it work harder.**
+
+**Case 009 troubleshooting chain:**
+
+**Observe the scan → inspect the predicate → confirm data types → compare plans and reads → test a half-open range → verify dates and results → implement the smallest safe fix → monitor the real application.**
+
+*This is an instructional case chapter, not a claim that every date-column function forces a scan. Reproduce all scripts in the correct environment and verify behavior on the intended SQL Server platform before production use.*
+
+---
 <a id="case-010"></a>
 ### Case 010 — A Tiny Query Waits for Seconds Despite Idle CPU
 
