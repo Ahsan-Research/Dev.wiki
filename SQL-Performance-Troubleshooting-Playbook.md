@@ -3517,6 +3517,796 @@ Use this chapter as a model for the remaining cases:
 4. **Mitigate safely.** Temporarily constrain date ranges or switch to a precomputed report if business-approved. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
 5. **Apply lasting correction.** Create tested covering/filtered indexes, aggregate incrementally and rewrite repeated scans. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
 6. **Verify and close.** Verify dashboard correctness and p95 load time at current and projected data volumes. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+---
+# Case 006 — A Dashboard Becomes Slow as Data Grows
+
+
+
+---
+
+## 1. The Monday-morning dashboard mystery
+
+It is Monday, 9:30 AM. You have just checked the overnight backups and confirmed that the production databases are online. For a moment, the monitoring dashboard is green, and your coffee is still warm.
+
+Then Finance calls.
+
+> “The Sales Dashboard used to open in three seconds. Now it takes nearly 45 seconds. It sometimes times out. Nobody changed the report. Could you give SQL Server more RAM?”
+
+You check the host. CPU is not pegged. Memory seems stable. No obvious blocking chain is keeping users waiting. That makes the request for more memory an attractive but unproven solution.
+
+You ask one question: “How much has the sales table grown since the report was first released?”
+
+The development team checks. Six months ago, `dbo.SalesOrders` held approximately **2 million rows**. Today, it holds **42 million**.
+
+The report's SQL has not changed. The amount of work has.
+
+### Fictional incident baseline
+
+| Measurement | Six months ago | During incident |
+|---|---:|---:|
+| SalesOrders row count | ~2 million | ~42 million |
+| Dashboard application p95 load time | 3.2 sec | 44.8 sec |
+| Dashboard-query average logical reads | 19,000 pages | 510,000 pages |
+| Dashboard-query average SQL duration | 1.4 sec | 31.0 sec |
+| Database CPU utilization | 34% | 49% |
+| User-visible timeout rate | 0.1% | 8.6% |
+
+*All incident measurements, company names, tables, and SQL identifiers are illustrative. They are not observations from a real server. Use the scripts only after adapting the example schema to your own environment.*
+
+**Field note:** A query that is fast with two million rows is not necessarily a scalable query. Data growth is the pressure test that discovers shortcuts hidden by small test datasets.
+
+---
+
+## 2. Basic discussion — why a working report becomes a slow report
+
+Think of a small shop. Counting every item on the shelf is reasonable when the shop has 500 products. It becomes an expensive daily ritual when the shop grows to 500,000 products.
+
+A SQL dashboard can fall into the same trap. It may scan years of orders, perform a date conversion on every row, join to customer tables, aggregate results, and send far more data to the web application than a chart needs.
+
+Three concepts help us make sense of the problem:
+
+- **Logical reads** are reads of 8 KB data pages from SQL Server's buffer pool. Many logical reads often mean a query is doing considerable work—even if those pages are already in memory. One logical read is not the same thing as one physical disk I/O.
+- **Selectivity** describes how narrowly a predicate filters rows. “Last seven days for one customer” may touch far less data than “all customers for ten years.”
+- **Execution plans** describe how SQL Server retrieves, joins, sorts, and aggregates rows. A scan is not inherently wrong; it may be the best plan when a report needs a large share of a table.
+
+A useful fourth concept is **end-to-end dashboard time**. The database may finish aggregating data quickly while the application spends another 20 seconds transferring, transforming, and rendering results.
+
+### The six-stage response
+
+1. **Confirm and scope** — Define the affected dashboard, business time window, parameter values, application latency, and historical baseline.
+2. **Collect evidence** — Measure table size, Query Store runtime history, logical reads, plans, waits, and application timing.
+3. **Isolate the cause** — Compare broad versus selective filters, join behavior, result size, SQL execution time, and client rendering.
+4. **Mitigate safely** — With business approval, limit expensive report ranges or switch to a validated precomputed version.
+5. **Correct permanently** — Tune predicates, choose tested indexes, reduce repeated scans, or introduce incrementally maintained aggregates.
+6. **Verify and close** — Prove numerical correctness, response-time improvement, write-workload safety, and performance at projected data volumes.
+
+### Safety and platform notes
+
+- Scripts labeled **READ-ONLY** inspect metadata or run SELECT queries. Large SELECTs can still use CPU, memory, and I/O. Run expensive reproductions against a production-like staging copy, not a stressed production database.
+- Run Query Store scripts in the **affected database**. Query Store has to have captured the workload. Its metrics summarize SQL execution, not web-browser page-rendering time.
+- `dbo.SalesOrders`, `dbo.Customers`, `OrderDate`, `OrderAmount`, `CustomerID`, and `Region` are **example names**. They will not exist on every SQL Server.
+- Diagnostic DMV permissions vary by product and SQL Server release. For example, many SQL Server 2022/2025 DMVs require `VIEW SERVER PERFORMANCE STATE` or `VIEW DATABASE PERFORMANCE STATE`; Azure SQL Database has database-scoped access rules.
+- SQL Server on an Azure VM uses the SQL Server engine and VM/storage monitoring. Azure SQL Database has service-tier limits and a different Azure resource view. Hybrid reporting adds network and cross-environment dependencies.
+- Index creation, changing report semantics, and summary-table maintenance are **change operations**. The examples for them are disabled or explicitly labeled as staging-only.
+
+---
+
+## 3. Step 1 — Establish the affected environment and timeline
+
+Start with the fundamentals. Which database is slow? Which service tier is involved? Which dashboard filters were used? Did the incident begin suddenly, or did the latency slowly climb for months?
+
+### SQL Script 01 — Identify the database and engine (READ-ONLY)
+
+```sql
+/*
+CASE 006 — SCRIPT 01
+PURPOSE: Confirm which environment you are inspecting.
+APPLIES: SQL Server, Azure VM, Azure SQL Database, Managed Instance.
+SAFETY: READ-ONLY.
+NOTE: Capture times in UTC; record your application timezone separately.
+*/
+SELECT
+    SYSUTCDATETIME() AS CaptureTimeUTC,
+    DB_NAME() AS DatabaseName,
+    SERVERPROPERTY('ProductVersion') AS ProductVersion,
+    SERVERPROPERTY('Edition') AS Edition,
+    SERVERPROPERTY('EngineEdition') AS EngineEdition;
+```
+
+**Interpretation.** You are establishing the diagnostic context, not measuring performance. `EngineEdition = 5` identifies Azure SQL Database and `8` identifies Azure SQL Managed Instance. SQL Server on a VM and SQL Server on-premises cannot be reliably distinguished by this property alone.
+
+**Ask the application team for:** Dashboard URL and request correlation ID; date/customer filters; expected row count; exact timeout; p50/p95 page-load timing; result payload size; and comparison with the same filter six months ago, if recorded.
+
+**Pause & inspect:** If SQL Server is healthy and the report is slow only when loading a browser chart, could the result transfer or rendering stage dominate? Keep that possibility open.
+
+---
+
+## 4. Step 2 — Prove that the underlying table grew
+
+Data growth is our first hypothesis. Let's measure the current volume without launching a potentially costly `COUNT(*)` of every row.
+
+### SQL Script 02 — Approximate row count and data pages (READ-ONLY)
+
+```sql
+/*
+CASE 006 — SCRIPT 02
+PURPOSE: Estimate row count and base-table page usage.
+APPLIES: SQL Server, Azure VM, Azure SQL Database, Managed Instance.
+SAFETY: READ-ONLY; metadata-based estimate.
+IMPORTANT: index_id 0 or 1 avoids multiplying the row count by
+           the number of nonclustered indexes.
+*/
+SELECT
+    OBJECT_SCHEMA_NAME(ps.object_id) AS SchemaName,
+    OBJECT_NAME(ps.object_id) AS TableName,
+    SUM(ps.row_count) AS ApproxRows,
+    SUM(ps.used_page_count) AS BasePagesUsed,
+    CAST(SUM(ps.used_page_count) * 8.0 / 1024
+        AS decimal(18,1)) AS BaseUsedMB
+FROM sys.dm_db_partition_stats AS ps
+WHERE ps.object_id = OBJECT_ID(N'dbo.SalesOrders')
+  AND ps.index_id IN (0, 1)
+GROUP BY ps.object_id;
+```
+
+**How to read it.** `ApproxRows` is an approximate current row count, not a monthly growth history. `BaseUsedMB` estimates pages counted for the table's base storage representation—not the total size of every supporting nonclustered index. On columnstore, memory-optimized, or special storage structures, interpret these page counts carefully.
+
+**Example output:** `ApproxRows = 42,000,000` and `BaseUsedMB = 9,850.0`. These are illustrative values.
+
+To prove actual growth, compare this snapshot with prior monitoring records, database inventory reports, ETL counts, or retained storage/row-count snapshots. Query Store does not serve as a historical table-row-count database.
+
+**Field note:** When Finance says “we haven't changed the report,” ask if they've changed the amount of data, the selected date range, or the number of customers. Query text is only one part of workload shape.
+
+---
+
+## 5. Step 3 — Find the dashboard SQL in Query Store
+
+Now identify the exact query or stored procedure used by the dashboard. A busy dashboard may call multiple SQL statements, not one. Ask for the SQL text, stored procedure name, or trace/correlation identifier before guessing.
+
+### SQL Script 03 — Find candidate dashboard queries (READ-ONLY)
+
+```sql
+/*
+CASE 006 — SCRIPT 03
+PURPOSE: Find Query Store entries referencing the example table.
+APPLIES: All SQL platforms covered by this book, when Query Store
+         is supported, enabled, and has captured the relevant query.
+SAFETY: READ-ONLY.
+NOTE: Replace the distinctive SQL fragment below.
+*/
+DECLARE @Search nvarchar(200) = N'%SalesOrders%';
+
+SELECT TOP (30)
+    q.query_id,
+    q.query_hash,
+    q.object_id,
+    LEFT(qt.query_sql_text, 1600) AS StatementText
+FROM sys.query_store_query AS q
+JOIN sys.query_store_query_text AS qt
+    ON q.query_text_id = qt.query_text_id
+WHERE qt.query_sql_text LIKE @Search
+ORDER BY q.query_id DESC;
+```
+
+**How to read it.** The `query_id` becomes your investigation key. Confirm the matching SQL text and database; a broad text search can return multiple unrelated queries or miss dynamic SQL formatted differently.
+
+Suppose the candidate dashboard statement has **query_id 2405**. This value is fictional. Replace it with the actual ID returned by your system.
+
+### SQL Script 04 — Compare Query Store metrics across recent intervals (READ-ONLY)
+
+```sql
+/*
+CASE 006 — SCRIPT 04
+PURPOSE: See how one query's execution cost changes over time.
+APPLIES: SQL Server, Azure SQL Database, Azure SQL Managed Instance.
+SAFETY: READ-ONLY.
+NOTE: Query Store duration and CPU are in microseconds.
+      Average logical IO reads are 8-KB page reads.
+      Query Store intervals are not HTTP p95 measurements.
+*/
+DECLARE @QueryId bigint = 2405; -- Replace this ID.
+
+SELECT
+    i.start_time AS IntervalStartUTC,
+    p.plan_id,
+    SUM(rs.count_executions) AS Executions,
+    CAST(SUM(rs.avg_duration * rs.count_executions)
+         / NULLIF(SUM(rs.count_executions), 0)
+         / 1000.0 AS decimal(18,1)) AS AvgDurationMS,
+    CAST(SUM(rs.avg_cpu_time * rs.count_executions)
+         / NULLIF(SUM(rs.count_executions), 0)
+         / 1000.0 AS decimal(18,1)) AS AvgCPUMS,
+    CAST(SUM(rs.avg_logical_io_reads * rs.count_executions)
+         / NULLIF(SUM(rs.count_executions), 0)
+         AS decimal(18,1)) AS AvgLogicalReads
+FROM sys.query_store_plan AS p
+JOIN sys.query_store_runtime_stats AS rs
+    ON rs.plan_id = p.plan_id
+JOIN sys.query_store_runtime_stats_interval AS i
+    ON i.runtime_stats_interval_id = rs.runtime_stats_interval_id
+WHERE p.query_id = @QueryId
+  AND rs.execution_type = 0  -- Successful executions only
+  AND i.start_time >= DATEADD(DAY, -7, SYSUTCDATETIME())
+GROUP BY i.start_time, p.plan_id
+ORDER BY i.start_time DESC, p.plan_id;
+```
+
+**Important detail:** Query Store can contain more than one runtime-statistics row for a plan and interval, especially for the active interval. The query uses execution-weighted aggregates to combine them. Historical charts can still have gaps due to retention or capture settings.
+
+### Example result
+
+| Interval | Plan | Executions | Avg duration | Avg CPU | Avg logical reads |
+|---|---:|---:|---:|---:|---:|
+| Earlier week | 510 | 170 | 1,400 ms | 700 ms | 19,000 |
+| Current week | 510 | 182 | 31,000 ms | 17,400 ms | 510,000 |
+
+*Example values are made up; use real Query Store interval timestamps for investigation.*
+
+The plan ID stayed the same, but resource consumption grew dramatically. That makes **the amount of work per execution** a candidate cause. It is not yet proof: different date ranges or customer mixes could account for the change.
+
+**Decision point:** If average logical reads are stable but application page-load time rises, investigate fetching, serialization, and rendering. If logical reads climb with the selected date span, focus on the SQL access path.
+
+---
+
+## 6. Step 4 — Measure one query with STATISTICS IO and TIME
+
+Query Store gives the historical picture. `SET STATISTICS IO` and `SET STATISTICS TIME` let us examine an individual controlled execution.
+
+**Use this in a representative staging environment.** A 42-million-row report can be expensive simply to reproduce. Never run an unbounded full-table benchmark on a struggling production server.
+
+### SQL Script 05 — Baseline the current dashboard query (STAGING READ TEST)
+
+```sql
+/*
+CASE 006 — SCRIPT 05
+PURPOSE: Measure reads and timing of a representative report query.
+RUN ON: A staging/test copy with realistic data distribution.
+SAFETY: SELECT-ONLY, but potentially resource intensive.
+ASSUMED SCHEMA: dbo.SalesOrders(OrderID, CustomerID,
+                OrderDate, OrderAmount).
+*/
+DECLARE @StartDate date = '2026-10-01';
+DECLARE @EndDate   date = '2026-10-31';
+
+SET STATISTICS IO ON;
+SET STATISTICS TIME ON;
+
+SELECT
+    CONVERT(date, o.OrderDate) AS SalesDate,
+    COUNT_BIG(*) AS OrderCount,
+    SUM(o.OrderAmount) AS TotalSales
+FROM dbo.SalesOrders AS o
+WHERE CONVERT(date, o.OrderDate)
+      BETWEEN @StartDate AND @EndDate
+GROUP BY CONVERT(date, o.OrderDate)
+ORDER BY SalesDate;
+
+SET STATISTICS TIME OFF;
+SET STATISTICS IO OFF;
+```
+
+**What to look for in SSMS Messages:** A line similar to `Table 'SalesOrders'. Scan count 1, logical reads 510000, physical reads 0 ...` and elapsed/CPU timings. Physical reads of zero do **not** prove the query is cheap. SQL Server may be doing a half-million logical page reads from cached memory.
+
+**Caution:** `Scan count` does not directly equal “number of full table scans.” Interpret scan count together with the actual execution plan and the reads.
+
+### Why this query may be expensive
+
+The expression `CONVERT(date, o.OrderDate)` occurs on the filtered column. SQL Server may sometimes optimize certain date conversions into a range access, so **do not claim that every such conversion forces a scan**. In practice, test a clearly sargable half-open date range and compare real plans and reads. The `GROUP BY` date conversion is a different issue: grouping after filtering may still be appropriate.
+
+---
+
+## 7. Step 5 — Rewrite the filter to limit rows early
+
+Let's change the predicate while preserving the original inclusive calendar-date semantics.
+
+### SQL Script 06 — Candidate sargable date-range query (STAGING READ TEST)
+
+```sql
+/*
+CASE 006 — SCRIPT 06
+PURPOSE: Use a half-open date range to support index range access.
+RUN ON: Staging first; verify date boundaries and data correctness.
+SAFETY: SELECT-ONLY.
+ASSUMPTIONS: OrderDate is datetime/datetime2 in the intended
+             business timezone and the end date is not 9999-12-31.
+*/
+DECLARE @StartDate date = '2026-10-01';
+DECLARE @EndDate   date = '2026-10-31';
+
+SET STATISTICS IO ON;
+SET STATISTICS TIME ON;
+
+SELECT
+    CONVERT(date, o.OrderDate) AS SalesDate,
+    COUNT_BIG(*) AS OrderCount,
+    SUM(o.OrderAmount) AS TotalSales
+FROM dbo.SalesOrders AS o
+WHERE o.OrderDate >= @StartDate
+  AND o.OrderDate < DATEADD(DAY, 1, @EndDate)
+GROUP BY CONVERT(date, o.OrderDate)
+ORDER BY SalesDate;
+
+SET STATISTICS TIME OFF;
+SET STATISTICS IO OFF;
+```
+
+**Instructor's explanation:** An index can be much more useful when the query asks for a contiguous range of dates. A *seek* does not automatically beat a *scan* if 80% of the table qualifies, however; SQL Server may reasonably scan a table for broad historical reports.
+
+**Illustrative benchmark** (not a promised result):
+
+| Measurement | Original version | Candidate version |
+|---|---:|---:|
+| Logical reads | 510,000 | 62,000 |
+| SQL elapsed | 31.0 sec | 4.8 sec |
+| Returned day groups | 31 | 31 |
+| Aggregated revenue | Same | Same |
+
+If both queries return the same daily amounts and the candidate materially reduces reads, we have evidence that the rewritten filter helps this workload.
+
+**Time-zone caveat:** If the stored timestamps are UTC but the dashboard uses local business dates, translate boundaries deliberately. A simple local-date cast against UTC timestamps may not preserve the user's expected date range.
+
+---
+
+## 8. Step 6 — Look at the actual plan, not just the elapsed seconds
+
+An execution plan tells you whether the query performs a large scan, expensive sort or hash aggregate, repeated lookups, or other heavy operations.
+
+### SQL Script 07 — Retrieve captured Query Store plans (READ-ONLY)
+
+```sql
+/*
+CASE 006 — SCRIPT 07
+PURPOSE: Retrieve Query Store's captured compiled execution plans.
+SAFETY: READ-ONLY.
+NOTE: These are stored/compiled plans, not actual runtime row
+      counts. Obtain an actual plan in a controlled test session.
+*/
+DECLARE @QueryId bigint = 2405; -- Replace with verified ID.
+
+SELECT
+    p.plan_id,
+    p.is_forced_plan,
+    p.last_execution_time,
+    TRY_CONVERT(xml, p.query_plan) AS QueryPlanXML
+FROM sys.query_store_plan AS p
+WHERE p.query_id = @QueryId
+ORDER BY p.last_execution_time DESC;
+```
+
+**How to read the plan:**
+
+- **Large table or clustered-index scan:** Is it reading substantially more rows than the dashboard needs? Or is the report genuinely requesting a large fraction of the table?
+- **Estimated versus actual rows:** Big estimate errors can lead to an inappropriate join choice or memory grant.
+- **Expensive sort or hash aggregate:** Determine whether grouping huge datasets or spilling to tempdb dominates.
+- **Repeated key lookups:** A supporting index might help, but a new wide index may add heavy write cost.
+- **Join multiplication:** If dimension tables are not unique on the joining key, row counts and SUM totals can be inflated—not just slower.
+
+**Important:** Read the complete plan. A warning icon is a clue, not a final root-cause verdict.
+
+---
+
+## 9. Step 7 — Confirm whether joins make the dashboard expensive
+
+Suppose the dashboard groups orders by customer region. If each order is joined to a large customer dimension or an incorrectly duplicated dimension, execution cost—and possibly the revenue total—can grow.
+
+### SQL Script 08 — Investigate potential join fan-out (STAGING READ TEST)
+
+```sql
+/*
+CASE 006 — SCRIPT 08
+PURPOSE: Check whether the customer join key is unique.
+RUN ON: Staging or a safe copy if the dimension table is large.
+SAFETY: SELECT-ONLY.
+ASSUMED SCHEMA: dbo.Customers(CustomerID, Region).
+*/
+SELECT TOP (20)
+    c.CustomerID,
+    COUNT_BIG(*) AS DimensionRowsForCustomer
+FROM dbo.Customers AS c
+GROUP BY c.CustomerID
+HAVING COUNT_BIG(*) > 1
+ORDER BY DimensionRowsForCustomer DESC;
+```
+
+**Interpretation:** If `CustomerID` is supposed to be unique, a returned row exposes a data/modeling defect. A duplicated customer row can multiply matching orders and overstate revenue. A slow dashboard with wrong financial totals is a much bigger problem than a slow dashboard alone.
+
+If the dimension represents slowly changing history with multiple rows by design, do **not** delete those rows. Instead join on the correct version-effective date or surrogate key.
+
+### SQL Script 09 — Example selective join for a regional report (STAGING READ TEST)
+
+```sql
+/*
+CASE 006 — SCRIPT 09
+PURPOSE: Aggregate only the requested date range and region.
+RUN ON: Representative test environment.
+ASSUMPTION: Customers has one matching row per CustomerID.
+SAFETY: SELECT-ONLY.
+*/
+DECLARE @StartDate date = '2026-10-01';
+DECLARE @EndDate date = '2026-10-31';
+DECLARE @Region nvarchar(50) = N'West';
+
+SELECT
+    CONVERT(date, o.OrderDate) AS SalesDate,
+    COUNT_BIG(*) AS OrderCount,
+    SUM(o.OrderAmount) AS TotalSales
+FROM dbo.SalesOrders AS o
+JOIN dbo.Customers AS c
+    ON c.CustomerID = o.CustomerID
+WHERE o.OrderDate >= @StartDate
+  AND o.OrderDate < DATEADD(DAY, 1, @EndDate)
+  AND c.Region = @Region
+GROUP BY CONVERT(date, o.OrderDate)
+ORDER BY SalesDate;
+```
+
+**What to compare:** Is the main cost the Orders range, the Customer lookup, or the aggregate? Compare the customer distribution, join plan, and output counts for small and large regions.
+
+---
+
+## 10. Step 8 — Inspect existing indexes before proposing another one
+
+A covering index can eliminate expensive base-table lookups, but it also consumes storage and increases the cost of `INSERT`, `UPDATE`, and `DELETE`. Never build an index merely because the missing-index feature suggests one.
+
+### SQL Script 10 — Inspect indexes on the report table (READ-ONLY)
+
+```sql
+/*
+CASE 006 — SCRIPT 10
+PURPOSE: Inspect current index key and included columns.
+SAFETY: READ-ONLY.
+RUN ON: The affected database.
+*/
+SELECT
+    i.name AS IndexName,
+    i.type_desc AS IndexType,
+    i.is_unique,
+    ic.key_ordinal,
+    ic.is_included_column,
+    c.name AS ColumnName
+FROM sys.indexes AS i
+JOIN sys.index_columns AS ic
+    ON i.object_id = ic.object_id
+   AND i.index_id = ic.index_id
+JOIN sys.columns AS c
+    ON c.object_id = ic.object_id
+   AND c.column_id = ic.column_id
+WHERE i.object_id = OBJECT_ID(N'dbo.SalesOrders')
+ORDER BY i.index_id, ic.key_ordinal,
+         ic.is_included_column, ic.index_column_id;
+```
+
+**How to read it:** If `OrderDate` appears as a leading index key and `OrderAmount` is available at the leaf level (as a key or included column), the optimizer may already have an efficient access path. Investigate whether the existing index is actually selected and whether a large fraction of rows still qualifies.
+
+### SQL Script 11 — Candidate index change (DISABLED; APPROVAL REQUIRED)
+
+```sql
+/*
+CASE 006 — SCRIPT 11
+PURPOSE: Example date-first covering index candidate.
+SAFETY: CHANGES SCHEMA — COMMENTED OUT BY DEFAULT.
+
+BEFORE ENABLING:
+1. Compare existing indexes for overlap and redundant coverage.
+2. Benchmark SELECT reads/latency on representative data.
+3. Measure INSERT/UPDATE/DELETE and maintenance overhead.
+4. Check storage, logging, edition/service-tier, and deployment window.
+5. Obtain change approval and plan rollback.
+*/
+
+/*
+CREATE INDEX IX_SalesOrders_OrderDate_CustomerID
+ON dbo.SalesOrders (OrderDate, CustomerID)
+INCLUDE (OrderAmount);
+*/
+
+/*
+ROLLBACK EXAMPLE — ONLY under approved change control:
+DROP INDEX IX_SalesOrders_OrderDate_CustomerID
+ON dbo.SalesOrders;
+*/
+```
+
+**Why choose those columns?** `OrderDate` supports a common date range. `CustomerID` may help a subsequent join. `OrderAmount` can avoid fetching the base row just to calculate revenue. But a customer-specific report may benefit from a different key order, such as `(CustomerID, OrderDate)`.
+
+**Field note:** An index that makes a dashboard fly but doubles order-entry write latency is not a successful optimization. Check both sides of the business.
+
+---
+
+## 11. Step 9 — Decide when the dashboard needs a different architecture
+
+What if the report asks for ten years of sales totals? Even a well-indexed query may need to aggregate millions of orders every time an executive opens the page.
+
+Sometimes the problem isn't a bad plan. It's a report design that performs a major calculation repeatedly.
+
+A common alternative is an **incrementally maintained summary table**: calculate daily sales totals once, update them as new or corrected orders arrive, and let the dashboard read a few hundred summary rows instead of millions of transactions.
+
+### SQL Script 12 — Prototype the daily summary calculation (STAGING READ TEST)
+
+```sql
+/*
+CASE 006 — SCRIPT 12
+PURPOSE: Prototype daily aggregates from detailed orders.
+RUN ON: Staging / representative test copy.
+SAFETY: SELECT-ONLY; may scan many rows.
+NOTE: In a production design, account for returns, cancellations,
+      corrections, late-arriving data, and business timezone.
+*/
+DECLARE @StartDate date = '2026-10-01';
+DECLARE @EndDate date = '2026-10-31';
+
+SELECT
+    CONVERT(date, OrderDate) AS SalesDate,
+    COUNT_BIG(*) AS OrderCount,
+    SUM(OrderAmount) AS TotalSales
+FROM dbo.SalesOrders
+WHERE OrderDate >= @StartDate
+  AND OrderDate < DATEADD(DAY, 1, @EndDate)
+GROUP BY CONVERT(date, OrderDate)
+ORDER BY SalesDate;
+```
+
+A production summary design needs an ownership and freshness contract:
+
+- How often should it refresh—every minute, every hour, or nightly?
+- Does a cancellation subtract revenue? What if an order is backdated?
+- Will the ETL use an idempotent checkpoint or change-tracking/watermark method?
+- How is a missed or failed batch replayed without double-counting?
+- How do we reconcile totals with the authoritative order ledger?
+
+Do not introduce an always-stale cache in exchange for a pretty performance graph. Finance may quite reasonably prefer a slower correct number to a fast wrong one.
+
+---
+
+## 12. Step 10 — Separate SQL execution time from dashboard rendering
+
+The SQL query can finish in 600 ms while the browser takes another 15 seconds drawing charts or serializing an enormous JSON payload.
+
+Ask the application team to instrument four timings independently:
+
+| Stage | Example metric | Owner |
+|---|---|---|
+| Connection acquisition | Connection-pool wait | Application team |
+| Database execution / result delivery | Query Store and client command timings | DBA + application team |
+| Server-side transformation | JSON serialization and application CPU | Application team |
+| Browser rendering | Page/visual paint time and payload size | Front-end team |
+
+For a reporting endpoint that returns 150,000 detailed rows but displays 31 daily bars, the solution may be to return only 31 aggregated records. A better SQL index alone cannot fix unnecessary browser work.
+
+**DBA lesson:** Measure what the user feels (end-to-end p95) and what SQL does (query CPU, reads, waits, duration). Neither metric tells the whole story by itself.
+
+---
+
+## 13. Step 11 — Check Azure-specific resource ceilings
+
+Azure SQL Database workloads may slow because of CPU, data I/O, or log-write limits defined by the purchased service tier. Observe the tier metrics at the same time as the dashboard spike before recommending scaling.
+
+### SQL Script 13 — Azure SQL Database resource pressure (READ-ONLY)
+
+```sql
+/*
+CASE 006 — SCRIPT 13
+PURPOSE: Check recent Azure SQL Database resource utilization.
+APPLIES: Azure SQL Database only.
+NOT FOR: Azure SQL Managed Instance.
+SAFETY: READ-ONLY.
+*/
+SELECT TOP (60)
+    end_time,
+    avg_cpu_percent,
+    avg_data_io_percent,
+    avg_log_write_percent,
+    max_worker_percent
+FROM sys.dm_db_resource_stats
+ORDER BY end_time DESC;
+```
+
+**How to interpret it:** Persistent values close to 100% indicate resource pressure relative to a service-tier limit. They do not identify the offending query. Correlate the same interval with Query Store and application telemetry. A very expensive reporting query may need rewriting even when a higher tier would temporarily hide the symptom.
+
+For **Azure SQL Managed Instance**, use Managed Instance resource telemetry (including `sys.server_resource_stats`, where available) and Azure Monitor. For **SQL Server on Azure VMs**, inspect host CPU, storage IOPS/latency, and VM/disk limits in addition to SQL metrics. In **hybrid environments**, measure the cross-network round trip, report-data transfer, and the location of reporting/ETL dependencies.
+
+---
+
+## 14. Step 12 — Prove the new query returns the correct business answer
+
+We should never exchange financial correctness for speed. A change to date filters, joins, or summary logic must preserve order counts and sales totals for the same business inputs.
+
+### SQL Script 14 — Reconcile old and candidate aggregation (STAGING TEST)
+
+```sql
+/*
+CASE 006 — SCRIPT 14
+PURPOSE: Compare original and candidate daily aggregates.
+RUN ON: Staging. May perform two expensive reads.
+SAFETY: SELECT-ONLY.
+NOTE: Compare using the same date boundaries and filters.
+*/
+DECLARE @StartDate date = '2026-10-01';
+DECLARE @EndDate date = '2026-10-31';
+
+;WITH OldResult AS
+(
+    SELECT CONVERT(date, OrderDate) AS SalesDate,
+           COUNT_BIG(*) AS OrderCount,
+           SUM(OrderAmount) AS TotalSales
+    FROM dbo.SalesOrders
+    WHERE CONVERT(date, OrderDate)
+          BETWEEN @StartDate AND @EndDate
+    GROUP BY CONVERT(date, OrderDate)
+),
+NewResult AS
+(
+    SELECT CONVERT(date, OrderDate) AS SalesDate,
+           COUNT_BIG(*) AS OrderCount,
+           SUM(OrderAmount) AS TotalSales
+    FROM dbo.SalesOrders
+    WHERE OrderDate >= @StartDate
+      AND OrderDate < DATEADD(DAY, 1, @EndDate)
+    GROUP BY CONVERT(date, OrderDate)
+)
+SELECT
+    COALESCE(o.SalesDate, n.SalesDate) AS SalesDate,
+    o.OrderCount AS OldCount,
+    n.OrderCount AS NewCount,
+    o.TotalSales AS OldSales,
+    n.TotalSales AS NewSales
+FROM OldResult AS o
+FULL OUTER JOIN NewResult AS n
+  ON o.SalesDate = n.SalesDate
+WHERE o.SalesDate IS NULL OR n.SalesDate IS NULL
+   OR o.OrderCount <> n.OrderCount
+   OR o.TotalSales <> n.TotalSales
+   OR (o.TotalSales IS NULL AND n.TotalSales IS NOT NULL)
+   OR (o.TotalSales IS NOT NULL AND n.TotalSales IS NULL)
+ORDER BY SalesDate;
+```
+
+**Expected outcome:** No rows returned *when both forms are logically equivalent for the tested schema and date semantics*. If rows appear, stop and investigate differences before shipping the change. A zero-row result in one test interval does not prove correctness for every timezone, status filter, and historical correction case.
+
+---
+
+## 15. Step 13 — Verify performance at today's and tomorrow's data sizes
+
+A report that works at 42 million rows can become slow again at 100 million. Performance verification needs to model current and projected data volume.
+
+### Example acceptance criteria (illustrative, set with the business)
+
+| Metric | Before | Proposed acceptance target |
+|---|---:|---:|
+| Dashboard p95 load time | 44.8 sec | <= 4 sec at similar concurrency |
+| SQL query average logical reads | 510,000 | <= 65,000 pages for the same filters |
+| Dashboard timeouts | 8.6% | < 0.5% |
+| Read results and sales totals | Historical baseline | Exact business-equivalent results |
+| Order-entry write latency | Current baseline | No unacceptable regression |
+| Projected 100M-row performance | Not tested | Load-test and record result |
+
+Do not treat these example thresholds as Microsoft product standards. SLOs must come from your own product requirements and business owners.
+
+### SQL Script 15 — Monitor query performance after the change (READ-ONLY)
+
+```sql
+/*
+CASE 006 — SCRIPT 15
+PURPOSE: Confirm SQL duration and reads remain improved.
+SAFETY: READ-ONLY.
+NOTE: Uses Query Store's recent successful executions.
+      Do not label average SQL duration as application p95.
+*/
+DECLARE @QueryId bigint = 2405; -- Change to actual (possibly new) ID.
+
+SELECT
+    p.plan_id,
+    SUM(rs.count_executions) AS Executions,
+    CAST(SUM(rs.avg_duration * rs.count_executions)
+         / NULLIF(SUM(rs.count_executions), 0)
+         / 1000.0 AS decimal(18,1)) AS AvgDurationMS,
+    CAST(SUM(rs.avg_logical_io_reads * rs.count_executions)
+         / NULLIF(SUM(rs.count_executions), 0)
+         AS decimal(18,1)) AS AvgLogicalReads,
+    CAST(SUM(rs.avg_cpu_time * rs.count_executions)
+         / NULLIF(SUM(rs.count_executions), 0)
+         / 1000.0 AS decimal(18,1)) AS AvgCPUMS
+FROM sys.query_store_plan AS p
+JOIN sys.query_store_runtime_stats AS rs
+    ON rs.plan_id = p.plan_id
+WHERE p.query_id = @QueryId
+  AND rs.execution_type = 0
+  AND rs.last_execution_time >= DATEADD(HOUR, -4, SYSUTCDATETIME())
+GROUP BY p.plan_id
+ORDER BY AvgDurationMS DESC;
+```
+
+**Important:** Rewriting SQL may create a **new Query Store query ID**. If so, find the new statement and compare its results with the original query ID. Comparing two different parameter distributions or report date ranges is not a fair before/after benchmark.
+
+### Verification checklist
+
+- [ ] The customer-visible dashboard p95 is within the approved target at comparable concurrency.
+- [ ] SQL logical reads, duration, CPU, and waits improved for the same selected filters.
+- [ ] The actual execution plan confirms a plausible reason for the improvement.
+- [ ] Financial totals, record counts, date boundaries, null handling, and join correctness are preserved.
+- [ ] Inserts and updates remain healthy if an index or materialized summary was added.
+- [ ] The report is acceptable for broad historical ranges and projected growth—not just last week's data.
+- [ ] Azure service-tier and storage metrics have acceptable headroom where relevant.
+- [ ] The temporary date-limit/report fallback has a removal plan and accountable owner.
+- [ ] A repeatable performance regression test is added to the release process.
+
+---
+
+## 16. Root-cause decision table — what should I do next?
+
+| Evidence | Working explanation | Next DBA action |
+|---|---|---|
+| Logical reads rise with date span | The query processes much more source data | Compare selective range queries and the actual plan |
+| Similar reads, much slower execution | Waits, I/O, CPU pressure, blocking, or memory | Compare waits, concurrency, and resource metrics |
+| A new plan appears with worse estimates | Plan or statistics regression | Inspect statistics, cardinality, parameters, and plan operators |
+| Date filter wraps an indexed column | Index range access may be less effective | Benchmark equivalent half-open range predicate |
+| Many key lookups on a selective query | Index does not cover needed output | Consider a targeted index after write-cost testing |
+| Large scans for all-history reporting | The workload legitimately requests most rows | Evaluate preaggregation, partitioning strategy, or analytical architecture |
+| SQL returns fast, web page still slow | Fetching/serialization/rendering bottleneck | Reduce returned rows and trace application timings |
+| Join increases row count unexpectedly | Data-model or join cardinality problem | Validate dimension uniqueness and join semantics |
+| Azure data I/O near service limit | Resource ceiling may contribute | Find expensive statements; optimize before scaling |
+| Fast after query change, write latency worsens | Index or summary maintenance trade-off | Rebalance design and validate full workload |
+
+---
+
+## 17. Safe mitigation vs. permanent correction
+
+**Mitigation:** Temporarily restrict the default dashboard to the last 30 or 90 days *only if the business accepts that scope*, or temporarily route the dashboard to an approved, sufficiently fresh precomputed dataset. Label the visible date range clearly. Establish who authorized the change and when it will be reviewed.
+
+**Permanent correction:** Tune a verified high-read query, correct non-sargable or unnecessarily broad filtering, validate join cardinality, add an index only after comparing current index coverage, or adopt a summary/reporting architecture with well-defined refresh and reconciliation behavior.
+
+**Rollback triggers:** Unexpected changes in totals, unacceptable order-entry write latency, sustained CPU/log pressure, or data-refresh failures. A new index can be dropped after approved review; an altered ETL or reporting path may require a more involved rollback.
+
+**Why not just scale the server?** Capacity is sometimes the right answer. But if the dashboard doubles its reads every time the dataset doubles, a bigger server may simply postpone the next incident. Optimize the measured inefficiency first, then size for legitimate business growth.
+
+---
+
+## 18. DBA's one-page emergency quick-fix card
+
+**Symptom:** A dashboard that was fast months ago now times out while other application functions remain normal.
+
+**First ten minutes:**
+
+1. Confirm dashboard filters, current p95, recent incidents, request IDs, and expected results.
+2. Establish current table/data volume and retrieve the historical growth trend.
+3. Find the dashboard query in Query Store and compare average duration, CPU, reads, and plan IDs.
+4. If safe, reproduce representative filters in staging with `SET STATISTICS IO/TIME`.
+5. Compare actual plans, row estimates, date-range selectivity, joins, and data returned to the client.
+
+**If you find…**
+
+- **Unnecessary whole-history reading:** Filter earlier, return smaller aggregates, or introduce validated summary data.
+- **Bad join cardinality:** Correct the join/model before tuning indexes; wrong totals are a correctness defect.
+- **Missing useful access path:** Benchmark a narrow covering index, including write cost and maintenance.
+- **SQL fast, browser slow:** Trace payload size, network transfer, serialization, and rendering.
+- **Azure service-tier limit:** Verify resource saturation, optimize heavy queries, and consider capacity after evidence.
+
+**Close only when:** The same business filters produce correct numbers; user p95 improves at comparable concurrency; SQL reads and resource usage are controlled; and the design passes projected data-growth testing.
+
+> **Senior DBA's lesson:** You cannot stop a successful business from producing more data. You can stop a dashboard from doing unnecessary work every time someone opens it.
+
+---
+
+## 19. Instructor notes and hands-on lab
+
+**Training objective:** Teach learners how to move from the vague complaint “our dashboard is getting slower” to a quantified, repeatable diagnosis involving row counts, logical reads, plan quality, filter selectivity, join correctness, and end-to-end response time.
+
+**Hands-on lab (nonproduction):**
+
+1. Create or use a representative `SalesOrders` dataset at two different sizes; retain a consistent distribution of order dates and customers.
+2. Run the same broad dashboard query at both sizes and record reads, CPU, duration, and the plan.
+3. Apply the half-open date-range rewrite and measure again with identical filters.
+4. Check current indexes; add a candidate covering index only in the lab; benchmark both dashboard reads and order-entry writes.
+5. Compare a daily aggregation prototype with the detailed query, including returned totals and freshness requirements.
+6. Test a broad historical range and a future-growth volume—not just a narrowly selected date.
+7. Produce a one-page incident report documenting the evidence, change, rollback plan, and measured improvement.
+
+**Publishing note:** All schema names, SQL examples, measurements, and incident details are educational. Scripts are not validated against a specific production environment. Test platform-specific syntax, permissions, schema assumptions, and business semantics before any use. This chapter deliberately omits a separate references section to match the requested book format.
+
+
+---
+
+
 
 <a id="case-007"></a>
 ### Case 007 — First Execution After Restart Is Much Slower
