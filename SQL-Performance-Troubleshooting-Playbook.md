@@ -1,4 +1,3 @@
-# SQL Performance Troubleshooting Playbook
 
 ## A Step-by-Step Guide to Identifying, Diagnosing, and Resolving Database Performance Problems
 
