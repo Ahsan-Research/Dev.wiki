@@ -232,62 +232,10 @@ The 100 entries below are candidate chapters, each with a distinctive symptom, m
 5. **Query Store:** Particularly useful for comparing historical plans, regressions, top consumers, and per-query wait categories; verify capture settings, permission and platform behavior.
 6. **Azure SQL Database, Managed Instance, and Azure VMs:** Different resource ceilings and storage controls require separate metric and mitigation pathways. Do not treat them as interchangeable product names.
 
-## Search-first title and metadata candidates (25 editorial alternatives)
 
-| Rank | Alternative book title | Demand | Primary focus |
-|---:|---|:---:|---|
-| 1 | SQL Server Performance Troubleshooting Bible: 100 Real-World Problems and Proven Fixes | VH | On-prem, Hybrid, Azure |
-| 2 | Why Is My SQL Server Slow? A Practical DBA Troubleshooting Guide | VH | Overall performance |
-| 3 | SQL Server Slow Query Rescue: Diagnose, Tune, and Fix Queries Step by Step | VH | Query optimization |
-| 4 | SQL Server High CPU Troubleshooting: From Symptoms to Root Cause | VH | CPU bottlenecks |
-| 5 | SQL Server Blocking and Deadlocks: The Complete Troubleshooting Playbook | VH | Concurrency |
-| 6 | SQL Server Execution Plans Explained: Find and Fix Slow Queries | VH | Execution plans |
-| 7 | SQL Server Indexing Problems: Missing Indexes, Fragmentation, and Performance Fixes | VH | Index tuning |
-| 8 | Azure SQL Database Performance Troubleshooting: Real Problems, Real Solutions | VH | Azure SQL Database |
-| 9 | SQL Server Query Store Masterclass: Detect and Fix Performance Regressions | H | Query Store |
-| 10 | SQL Server Wait Statistics: Diagnose Performance Bottlenecks Like an Expert | H | Wait analysis |
-| 11 | SQL Server Memory Troubleshooting: Memory Grants, Spills, and RESOURCE_SEMAPHORE | H | Memory pressure |
-| 12 | SQL Server TempDB Troubleshooting: Contention, Spills, and Storage Bottlenecks | H | tempdb |
-| 13 | SQL Server I/O Performance Troubleshooting: Diagnose Disk Latency and WRITELOG Waits | H | Storage and I/O |
-| 14 | SQL Server Parameter Sniffing: Diagnose and Fix Unstable Query Performance | H | Plan sensitivity |
-| 15 | Azure SQL Managed Instance Performance: Troubleshooting for Enterprise DBAs | H | Managed Instance |
-| 16 | SQL Server Always On Performance Troubleshooting: AG Latency, Synchronization, and Failover | H | High availability |
-| 17 | SQL Server on Azure VMs: Troubleshooting CPU, Storage, and Network Bottlenecks | H | Azure IaaS |
-| 18 | SQL Server Performance After Migration: Fixing Slow Queries in Azure and Hybrid Environments | H | Cloud migration |
-| 19 | SQL Server Performance After Upgrades: Query Plan Regression and Compatibility Fixes | H | Version upgrades |
-| 20 | Azure SQL Performance and Cost Optimization: Fix Bottlenecks Before Scaling Up | H | Cloud performance and cost |
-| 21 | SQL Server Extended Events: Production Performance Troubleshooting and Root Cause Analysis | H | Performance forensics |
-| 22 | SQL Server 2025 Performance Troubleshooting: Intelligent Query Processing and Optimized Locking | E | SQL Server 2025 |
-| 23 | Hybrid SQL Server Troubleshooting: On-Premises to Azure Performance Diagnostics | E | Hybrid architecture |
-| 24 | SQL Server Performance War Room: 50 Production Incidents and Their Resolutions | H | Production case studies |
-| 25 | AI-Assisted SQL Server Troubleshooting: Query Store, Copilot, and DBA Automation | E | AI-assisted DBA workflows |
-
-**Primary recommendation:** Use *SQL Performance Troubleshooting Playbook* as the main series title and *A Step-by-Step Guide to Identifying, Diagnosing, and Resolving Database Performance Problems* as the subtitle. The 100-case count should be prominent on the cover and description, not forced into an excessively long title.
-
-## Proposed SEO search clusters (unverified volumes)
-
-- **Slow SQL:** SQL Server slow query troubleshooting; SQL query suddenly slow; SQL Server query timeout; SQL Server execution plan.
-- **CPU and concurrency:** SQL Server high CPU 100%; blocking query SQL Server; SQL deadlock error 1205; SQL Server lock escalation.
-- **Memory and I/O:** SQL Server RESOURCE_SEMAPHORE; SQL Server tempdb contention; WRITELOG waits; PAGEIOLATCH_SH; SQL Server disk latency.
-- **Diagnostics:** Query Store performance regression; SQL Server wait stats; SQL Server Extended Events troubleshooting.
-- **Cloud:** Azure SQL Database high CPU; Azure SQL data IO 100%; Azure SQL Managed Instance performance; SQL Server Azure VM IOPS.
-- **2025 features:** SQL Server 2025 optional parameter plan optimization; optimized locking; optimized sp_executesql.
-
-## Source references — Microsoft Learn
-
-- Slow-running queries (running vs waiting): https://learn.microsoft.com/en-us/troubleshoot/sql/database-engine/performance/troubleshoot-slow-running-queries
-- All SQL Server queries are slow: https://learn.microsoft.com/en-us/troubleshoot/sql/database-engine/performance/troubleshoot-entire-sqlserver-slow
-- High CPU SQL Server: https://learn.microsoft.com/en-us/troubleshoot/sql/performance/troubleshoot-high-cpu-usage-issues
-- Memory grants: https://learn.microsoft.com/en-us/troubleshoot/sql/database-engine/performance/troubleshoot-memory-grant-issues
-- Query Store performance monitoring: https://learn.microsoft.com/en-us/sql/relational-databases/performance/monitoring-performance-by-using-the-query-store
-- OPPO: https://learn.microsoft.com/en-us/sql/relational-databases/performance/optional-parameter-optimization
-- Optimized locking: https://learn.microsoft.com/en-us/sql/relational-databases/performance/optimized-locking
-- Intelligent Query Processing: https://learn.microsoft.com/en-us/sql/relational-databases/performance/intelligent-query-processing?view=sql-server-ver17
-- SQL Server 2025 changes: https://learn.microsoft.com/en-us/sql/sql-server/what-s-new-in-sql-server-2025?view=sql-server-ver17
-- SQL Server 2025 edition matrix: https://learn.microsoft.com/en-us/sql/sql-server/editions-and-components-of-sql-server-2025?view=sql-server-ver17
-- Azure VM storage performance: https://learn.microsoft.com/en-us/azure/azure-sql/virtual-machines/windows/performance-guidelines-best-practices-storage?view=azuresql-vm
-- Managed Instance resource limits: https://learn.microsoft.com/en-us/azure/azure-sql/managed-instance/resource-limits?view=azuresql
-
-## Editorial and technical guardrails
+## Technical guardrails
 
 All 100 entries are **topics and plausible troubleshooting pathways**, not claims of incidents personally observed or fixes tested in a live environment. Real manuscript chapters should be based on lab reproductions, documented product behavior, or anonymized case evidence. Validate each SQL script, required permission, edition, support level, and rollback. Avoid blanket advice to rebuild every index, clear every plan cache, kill sessions indiscriminately, change MAXDOP without measurement, or scale cloud resources before eliminating inefficient SQL. Recheck the cited Microsoft feature tables immediately before publication.
+
+
+
