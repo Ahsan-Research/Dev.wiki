@@ -6765,6 +6765,1024 @@ And that's one of the most important habits for a performance engineer: **Don't 
 5. **Apply lasting correction.** Remove the proved wait source: shorten transaction, repair resource, reduce result transfer or correct client behavior. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
 6. **Verify and close.** Repeat the tiny query during incident-like load and confirm wait time and p95 latency normalize. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
 
+---
+# Case 010 — A Tiny Query Waits for Seconds Despite Idle CPU
+
+
+
+**Reader-demand estimate:** Very High (qualitative)  
+**Symptom:** Low CPU, unexpectedly high query elapsed time  
+**Starting evidence:** `sys.dm_exec_requests`, per-task waits, blocking chains, application telemetry  
+**Chapter goal:** Show the reader how to identify what a query is **waiting for**, rather than blindly trying to make it use more CPU.
+
+> **Book promise:** Begin with the user's complaint. Run a small, clearly commented diagnostic script. Understand the result. Follow the evidence to a safe solution. Verify the outcome.
+
+---
+
+## 1. The 2:15 PM mystery — the server is idle, but the application is not
+
+It is Thursday afternoon. Your SQL Server dashboard looks unusually peaceful: CPU at about 12%, no alarming memory pressure, and no obvious disk saturation. You are considering the radical idea of drinking a coffee while it is still hot.
+
+Then your application support channel lights up.
+
+> **Support engineer:** “The Order Status screen takes almost 20 seconds, and customers are getting timeouts. It runs this query. How can one row be so slow?”
+
+```sql
+-- Illustrative query only: table and key are from the story.
+SELECT OrderStatus
+FROM dbo.Orders
+WHERE OrderID = 105728;
+```
+
+One table. A single order ID. One expected row. The developer confirms that `OrderID` is indexed. Yet the request is taking **18.6 seconds**.
+
+Here is the first useful clue: the SQL request accumulated **3 milliseconds of CPU** during those 18.6 seconds. The server as a whole is not busy, either.
+
+That difference changes our troubleshooting strategy. We should not begin by rebuilding indexes or increasing the CPU allocation. We need to ask a better question:
+
+> **What is stopping this query from moving forward?**
+
+### Incident snapshot — invented figures for training
+
+| Observation | Normal | During incident |
+|---|---:|---:|
+| Order Status API p95 | 30 ms | 19.1 sec |
+| SQL statement elapsed | 8 ms | 18.6 sec |
+| SQL statement CPU time | 2 ms | 3 ms |
+| Server CPU utilization | 10–20% | 12% |
+| Application timeouts | 0.1% | 11% |
+
+These figures are not benchmark guarantees or measurements from a live customer environment.
+
+### An experienced DBA's first move
+
+Do not tune the query until you have found out whether it is running, blocked, queued, or waiting for a dependency. The first minute of careful evidence collection is usually worth more than a rushed change that erases the clues.
+
+---
+
+## 2. Basic discussion — CPU time, elapsed time, and waits
+
+Think of a bank teller. Processing your withdrawal takes 20 seconds, but you stand in line for 15 minutes. Your visit takes 15 minutes and 20 seconds, even though the actual work takes only 20 seconds.
+
+A SQL request has a similar distinction:
+
+- **Elapsed time:** Wall-clock duration since the request began, including work and waiting.
+- **CPU time:** CPU processing consumed by the request. Parallel execution can complicate the comparison because CPU accumulates across workers.
+- **Wait type:** The resource or event a request or task is currently waiting for.
+- **Blocking session:** The identified owner preventing a request from acquiring a lock or other resource, when such an owner can be determined.
+- **Wait duration:** The age of a *current wait*, not necessarily the entire time that the request has been slow.
+
+**Important:** Low server CPU plus a high elapsed time does not, by itself, prove blocking. It could indicate data I/O, a memory grant, a saturated worker pool, slow client row consumption, an external dependency, or an application delay outside SQL Server.
+
+### Six useful wait clues
+
+| Evidence | What it often suggests | What to verify next |
+|---|---|---|
+| `LCK_M_%` | A lock is delaying progress | Blocking session, lock mode, open transaction |
+| `PAGEIOLATCH_%` | A database page is being brought from storage | Physical reads, file latency, query access path |
+| `WRITELOG` | A commit/log-flush dependency | Log-write latency, transaction pattern, log throughput |
+| `RESOURCE_SEMAPHORE` | Waiting for query execution memory | Memory-grant queues and competing queries |
+| `THREADPOOL` | Insufficient available worker threads | Active requests, blocked workers, connection pressure |
+| `ASYNC_NETWORK_IO` | SQL is waiting for the client to consume results | Row counts, client processing and network path |
+
+Other wait families (`SOS_SCHEDULER_YIELD`, `PAGELATCH_%`, `OLEDB`, or `PREEMPTIVE_%`) require their own careful investigations. A wait name is a lead—not a verdict.
+
+> **Field note:** Don't say “the network is slow” simply because you see `ASYNC_NETWORK_IO`. In many cases the client application is just reading rows slowly.
+
+---
+
+## 3. The emergency DBA route: five decisions before changing anything
+
+1. **Confirm:** Is the affected SQL request slow on the server, or is only the API slow?
+2. **Observe:** Is the session suspended, runnable, or actively running? What is its current wait?
+3. **Trace:** If it is blocked, who owns the resource, and is that session blocked in turn?
+4. **Classify:** If it is not blocked, follow the relevant I/O, worker, memory, network, or external-wait branch.
+5. **Fix and prove:** Apply the smallest approved correction, then compare like-for-like production metrics.
+
+The next scripts follow this order. All diagnostic scripts below are read-only unless clearly marked as **nonproduction lab** or **optional change**.
+
+### Before running DMV scripts
+
+- Connect to the **correct database and service**.
+- Capture an **UTC timestamp** and application correlation/request ID.
+- SQL Server 2022 and 2025 commonly require `VIEW SERVER PERFORMANCE STATE` for server-level DMV visibility; earlier versions often use `VIEW SERVER STATE`.
+- Azure SQL Database has database-scoped visibility and service-tier-specific permissions. Do **not** assume you can see every session on a logical server.
+- In Azure SQL Database, session IDs should be interpreted within their database context.
+- Avoid high-frequency polling during a serious incident; controlled snapshots and appropriate Extended Events are preferable.
+
+---
+
+## 4. Step 1 — Confirm the platform and the time
+
+### SQL Script 01 — Know which engine you are troubleshooting
+
+```sql
+/*
+CASE 010 - SCRIPT 01
+PURPOSE: Record time, database, and SQL engine type.
+SAFETY: Read-only.
+PLATFORMS: SQL Server, Azure VM, Managed Instance, Azure SQL DB.
+*/
+SELECT
+    SYSUTCDATETIME()                 AS CaptureTimeUTC,
+    DB_NAME()                        AS ConnectedDatabase,
+    @@SPID                           AS MySessionID,
+    SERVERPROPERTY('ProductVersion') AS ProductVersion,
+    SERVERPROPERTY('Edition')        AS Edition,
+    SERVERPROPERTY('EngineEdition')  AS EngineEdition;
+```
+
+**Read it like a DBA:** The timestamp lets you match database observations with application logs and Azure Monitor. The engine edition helps determine which further scripts are appropriate. For example, engine edition 5 generally indicates Azure SQL Database; 8 indicates Azure SQL Managed Instance. A normal SQL Server instance running on a VM cannot be classified as “Azure-hosted” using this property alone.
+
+**Do not claim success yet:** This script provides context, not the bottleneck.
+
+---
+
+## 5. Step 2 — Inspect active requests: the most important first SQL
+
+### SQL Script 02 — Spot waiting sessions and compare CPU with elapsed time
+
+```sql
+/*
+CASE 010 - SCRIPT 02
+PURPOSE:
+  Show current requests, waits, blockers, CPU, and elapsed time.
+SAFETY: Read-only; one controlled snapshot.
+PLATFORMS: SQL Server/VM/MI; on Azure SQL DB output is scoped
+           to what the connected user/database is allowed to see.
+*/
+SELECT TOP (30)
+    r.session_id,
+    DB_NAME(r.database_id) AS DatabaseName,
+    s.program_name,
+    r.status,
+    r.command,
+    r.blocking_session_id,
+    r.wait_type,
+    r.wait_time AS CurrentWait_MS,
+    r.last_wait_type,
+    r.wait_resource,
+    r.cpu_time AS CPU_MS,
+    r.total_elapsed_time AS Elapsed_MS,
+    r.logical_reads,
+    r.reads AS PhysicalReadOperations,
+    r.start_time
+FROM sys.dm_exec_requests AS r
+JOIN sys.dm_exec_sessions AS s
+    ON s.session_id = r.session_id
+WHERE s.is_user_process = 1
+  AND r.session_id <> @@SPID
+ORDER BY r.total_elapsed_time DESC;
+```
+
+### Example output
+
+| Session | Status | Blocked by | Wait | Current wait | CPU | Elapsed |
+|---:|---|---:|---|---:|---:|---:|
+| 85 | suspended | 91 | `LCK_M_S` | 18,400 ms | 3 ms | 18,600 ms |
+| 86 | suspended | 91 | `LCK_M_S` | 11,900 ms | 2 ms | 12,100 ms |
+| 104 | running | 0 | NULL | 0 ms | 5 ms | 9 ms |
+
+This is the turning point of the investigation. Sessions 85 and 86 are waiting for shared locks; both identify session **91** as the blocker. Session 104 is progressing normally.
+
+### What the columns really mean
+
+- **`Elapsed_MS`** — how long the request has been alive; not necessarily time spent on CPU.
+- **`CPU_MS`** — accumulated request CPU time; parallel plans require additional care.
+- **`wait_type`** — current request-level wait, which can change between snapshots.
+- **`CurrentWait_MS`** — duration of the current wait, not cumulative lifetime waiting.
+- **`blocking_session_id`** — who is identified as blocking; `0` does not guarantee that the request is healthy.
+- **`wait_resource`** — sometimes helps identify the exact lock or resource being requested.
+
+**Special blocker IDs:** `-2` may denote an orphaned distributed transaction; `-3` a deferred-recovery transaction; `-4`/`-5` indicate an undetermined or untracked latch owner. Do not interpret them as normal user session numbers or issue a `KILL` based on them.
+
+**Critical lesson:** An indexed query can wait 18 seconds for a lock. The index can be completely healthy while the transaction lifecycle is not.
+
+---
+
+## 6. Step 3 — Check task-level waits when the request snapshot is inconclusive
+
+A parallel query can have multiple worker tasks, each with a different wait. The request-level view does not always tell the entire story.
+
+### SQL Script 03 — Inspect currently waiting tasks
+
+```sql
+/*
+CASE 010 - SCRIPT 03
+PURPOSE: See the waits of individual SQL worker tasks.
+SAFETY: Read-only.
+NOTE: Parallel requests can produce multiple rows per session.
+*/
+SELECT TOP (40)
+    w.session_id,
+    w.exec_context_id,
+    w.wait_type,
+    w.wait_duration_ms AS WaitDuration_MS,
+    w.blocking_session_id,
+    LEFT(w.resource_description, 250) AS ResourceDescription
+FROM sys.dm_os_waiting_tasks AS w
+JOIN sys.dm_exec_sessions AS s
+    ON s.session_id = w.session_id
+WHERE s.is_user_process = 1
+ORDER BY w.wait_duration_ms DESC;
+```
+
+If session 85 has a long `LCK_M_S` wait here too, the blocking hypothesis is strengthened. If the request appears under multiple wait types, investigate at task level rather than summing waits as if they were sequential wall-clock time.
+
+> **Field note:** Parallel worker waits can overlap. Ten tasks each waiting one second do not prove that the user waited ten seconds.
+
+---
+
+## 7. Step 4 — Follow the blocking chain to the source
+
+A blocker may itself be waiting on someone else. Imagine three cars stopped at a red light. Honking at the second car won't help if the first car is the real obstruction.
+
+### SQL Script 04 — Map blocked sessions to their identified blockers
+
+```sql
+/*
+CASE 010 - SCRIPT 04
+PURPOSE: Show a simple live blocking map.
+SAFETY: Read-only.
+LIMITATION: A one-hop snapshot, not a recursive graph.
+*/
+SELECT
+    r.session_id AS WaitingSession,
+    r.blocking_session_id AS BlockingSession,
+    r.wait_type,
+    r.wait_time AS Wait_MS,
+    waiter.program_name AS WaitingApplication,
+    blocker.status AS BlockingSessionStatus,
+    blocker.open_transaction_count AS BlockerOpenTranCount,
+    blocker.program_name AS BlockingApplication
+FROM sys.dm_exec_requests AS r
+JOIN sys.dm_exec_sessions AS waiter
+    ON waiter.session_id = r.session_id
+LEFT JOIN sys.dm_exec_sessions AS blocker
+    ON blocker.session_id = r.blocking_session_id
+WHERE r.blocking_session_id > 0
+ORDER BY r.wait_time DESC;
+```
+
+Suppose requests 85, 86, and 90 are blocked by session 91, while session 91 does not appear as a currently executing request. That absence matters: **the head blocker may be sleeping and therefore absent from `sys.dm_exec_requests`**.
+
+This is a common reason a DBA misses a blocking incident by checking only active requests.
+
+### Example blocking chain
+
+```text
+Session 91 (sleeping, open transaction)
+       |
+       +--> Session 85 (Order Status: LCK_M_S)
+       +--> Session 86 (Order Search: LCK_M_S)
+       +--> Session 90 (Shipping API: LCK_M_U)
+```
+
+This is a *hypothesis*, not yet proof that session 91 has abandoned its transaction. The next scripts inspect the session, transaction, and locks.
+
+---
+
+## 8. Step 5 — Inspect the suspected sleeping head blocker
+
+### SQL Script 05 — Examine session 91 without touching it
+
+```sql
+/*
+CASE 010 - SCRIPT 05
+PURPOSE:
+  Inspect the suspected head blocking session, even if sleeping.
+SAFETY: Read-only.
+ACTION: Change @BlockerSessionId to the confirmed session ID.
+*/
+DECLARE @BlockerSessionId smallint = 91;
+
+SELECT
+    s.session_id,
+    s.status,
+    s.login_name,
+    s.host_name,
+    s.program_name,
+    s.open_transaction_count,
+    s.last_request_start_time,
+    s.last_request_end_time,
+    r.command AS ActiveCommand,
+    r.wait_type AS ActiveWait,
+    r.blocking_session_id AS IsBlockedBy
+FROM sys.dm_exec_sessions AS s
+LEFT JOIN sys.dm_exec_requests AS r
+    ON r.session_id = s.session_id
+WHERE s.session_id = @BlockerSessionId;
+```
+
+### Example result
+
+| Session | Status | Application | Open transactions | Last request ended |
+|---:|---|---|---:|---|
+| 91 | sleeping | OrderProcessingService | 1 | 14:12:04 |
+
+The session is no longer running a statement but still has an open transaction. That is consistent with a familiar application problem: begin a transaction, update an order, encounter an exception, and leave the connection without a proper commit or rollback.
+
+**But pause before acting.** An open transaction is not, by itself, conclusive proof that this session owns the lock blocking our order. Inspect the transaction and held locks. Also verify the business purpose with the application owner.
+
+### SQL Script 06 — Inspect transaction age and state
+
+```sql
+/*
+CASE 010 - SCRIPT 06
+PURPOSE: Find active transaction(s) associated with the blocker.
+SAFETY: Read-only.
+NOTE: Transaction timestamps use SQL Server's reported local time.
+*/
+DECLARE @BlockerSessionId smallint = 91;
+
+SELECT
+    st.session_id,
+    at.transaction_id,
+    at.name AS TransactionName,
+    at.transaction_begin_time,
+    DATEDIFF(SECOND, at.transaction_begin_time,
+             SYSDATETIME()) AS AgeSeconds,
+    at.transaction_type,
+    at.transaction_state
+FROM sys.dm_tran_session_transactions AS st
+JOIN sys.dm_tran_active_transactions AS at
+    ON at.transaction_id = st.transaction_id
+WHERE st.session_id = @BlockerSessionId
+ORDER BY at.transaction_begin_time;
+```
+
+If the transaction began minutes before the incident and has not completed, examine what the application was doing. A long transaction is not always wrong—some business processes are legitimately long—but holding a lock that blocks customer traffic for 20 seconds demands attention.
+
+### SQL Script 07 — Inspect locks held by the suspected blocker
+
+```sql
+/*
+CASE 010 - SCRIPT 07
+PURPOSE: Review lock requests held/awaited by a specific session.
+SAFETY: Read-only.
+NOTE: The resource ID is not a friendly row identifier by itself.
+*/
+DECLARE @BlockerSessionId smallint = 91;
+
+SELECT TOP (50)
+    request_session_id AS SessionID,
+    resource_database_id AS DatabaseID,
+    resource_type,
+    request_mode AS LockMode,
+    request_status AS LockStatus,
+    resource_associated_entity_id AS AssociatedEntityID,
+    request_owner_type,
+    request_owner_id
+FROM sys.dm_tran_locks
+WHERE request_session_id = @BlockerSessionId
+ORDER BY resource_type, request_status;
+```
+
+**Interpretation:** Granted locks on the same database resources that waiting requests need support the blocking explanation. However, key/page lock resource mapping can be intricate; correlate with `wait_resource` or Extended Events rather than assuming a numeric resource ID is a table or row ID.
+
+### SQL Script 08 — Inspect the most recent submitted batch
+
+```sql
+/*
+CASE 010 - SCRIPT 08
+PURPOSE: Get the most recent input submitted by the blocker.
+SAFETY: Read-only.
+IMPORTANT: The last submitted batch might not be the statement
+           that originally acquired the held lock.
+*/
+DECLARE @BlockerSessionId int = 91;
+
+SELECT
+    session_id,
+    event_type,
+    LEFT(event_info, 4000) AS RecentInput
+FROM sys.dm_exec_input_buffer(@BlockerSessionId, NULL);
+```
+
+If the output displays an `UPDATE dbo.Orders ...` batch, that is a useful lead. But it may display only the most recent request; it is not a complete transaction history. Use application tracing, transaction logs available through approved tooling, or a previously configured lightweight Extended Events capture when necessary.
+
+---
+## 9. The likely root cause — but don't skip the other possibilities
+
+Our example now has a coherent story:
+
+1. A simple order-status query has almost no CPU usage.
+2. It is waiting on `LCK_M_S`.
+3. It identifies session 91 as the blocker.
+4. Session 91 is sleeping but has an open transaction.
+5. Its transaction has been open since the start of the incident.
+6. Lock evidence and the application trace show the same order-processing workflow.
+
+**Working diagnosis:** A service updated an order but failed to finish the transaction after an exception. The `UPDATE` held an incompatible lock, so the read had to wait. This diagnosis is applicable when the workload and isolation mode actually use locking reads; row-versioned reads may behave differently.
+
+But suppose Script 02 had shown `blocking_session_id = 0`. What then? A reliable troubleshooting book must teach the DBA what to do if the first hypothesis is wrong.
+
+---
+
+## 10. Alternative branch A — CPU is low, but workers are queued
+
+A low overall CPU percentage does not guarantee that an individual query is getting scheduled immediately. Worker exhaustion, scheduler pressure, and CPU constraints on a VM or database service tier can be relevant.
+
+### SQL Script 09 — Inspect runnable tasks on SQL Server / Azure VM / MI
+
+```sql
+/*
+CASE 010 - SCRIPT 09
+PURPOSE: Snapshot SQL Server scheduler queues.
+SAFETY: Read-only.
+PLATFORMS: Traditional SQL Server, Azure VM, Managed Instance
+           where visibility is permitted.
+WARNING: A single instantaneous reading is not a trend.
+*/
+SELECT
+    scheduler_id,
+    cpu_id,
+    status,
+    runnable_tasks_count,
+    current_tasks_count,
+    active_workers_count,
+    work_queue_count
+FROM sys.dm_os_schedulers
+WHERE status = N'VISIBLE ONLINE'
+ORDER BY runnable_tasks_count DESC, scheduler_id;
+```
+
+### How to interpret
+
+- A recurring queue of **runnable tasks** can point to CPU scheduling pressure even when a one-minute CPU average looks modest.
+- **`THREADPOOL`** waits can indicate worker pressure, sometimes caused by a large number of blocked sessions retaining workers.
+- Compare several snapshots, CPU metrics, worker usage, and the affected workload. Do not scale up because a single scheduler temporarily showed one runnable task.
+
+**Possible correction:** Resolve the blocking or runaway concurrency first. Then examine connection-pool settings, workload limits, and appropriate compute capacity.
+
+---
+
+## 11. Alternative branch B — A tiny query is waiting for memory
+
+Some queries appear tiny in SQL text yet produce a costly sort, join, or aggregation after expansion through views, functions, or parameter-sensitive plans. They may wait for workspace memory.
+
+### SQL Script 10 — Investigate memory-grant requests
+
+```sql
+/*
+CASE 010 - SCRIPT 10
+PURPOSE:
+  Identify requests with memory grants and those still waiting.
+SAFETY: Read-only.
+NOTE: This is query execution workspace memory, not a full
+      measurement of the SQL Server buffer pool.
+*/
+SELECT TOP (30)
+    session_id,
+    request_id,
+    requested_memory_kb,
+    granted_memory_kb,
+    used_memory_kb,
+    grant_time,
+    wait_time_ms,
+    queue_id,
+    wait_order
+FROM sys.dm_exec_query_memory_grants
+ORDER BY
+    CASE WHEN grant_time IS NULL THEN 0 ELSE 1 END,
+    requested_memory_kb DESC;
+```
+
+### Read the result
+
+If `grant_time` is `NULL` and `wait_time_ms` is increasing, the query may be waiting for a memory grant. Correlate that observation with `RESOURCE_SEMAPHORE` waits and other concurrent memory-consuming queries.
+
+**Possible correction:** Reduce unnecessary memory demand by fixing large sorts, incorrect cardinality estimates, parameter-sensitive plans, and excessive concurrent requests. Add memory or capacity only when the data justifies it.
+
+---
+
+## 12. Alternative branch C — The query is waiting for storage
+
+Imagine a query requiring a page that isn't currently in memory. SQL Server must bring it from storage. CPU can be almost idle while that read completes.
+
+### SQL Script 11 — Database-file I/O latency snapshot
+
+```sql
+/*
+CASE 010 - SCRIPT 11
+PURPOSE:
+  Review cumulative read/write latency per database file.
+SAFETY: Read-only.
+PLATFORMS: SQL Server / Azure VM / MI / Azure SQL Database,
+           subject to service-specific DMV visibility.
+IMPORTANT: Cumulative averages are not current-incident latency.
+           For incident proof, capture twice and compare deltas.
+*/
+SELECT
+    DB_NAME() AS DatabaseName,
+    df.name AS LogicalFileName,
+    df.type_desc,
+    vfs.num_of_reads,
+    vfs.num_of_writes,
+    CAST(
+      1.0 * vfs.io_stall_read_ms /
+      NULLIF(vfs.num_of_reads, 0)
+      AS decimal(18,2)
+    ) AS AvgReadLatency_MS,
+    CAST(
+      1.0 * vfs.io_stall_write_ms /
+      NULLIF(vfs.num_of_writes, 0)
+      AS decimal(18,2)
+    ) AS AvgWriteLatency_MS
+FROM sys.dm_io_virtual_file_stats(DB_ID(), NULL) AS vfs
+JOIN sys.database_files AS df
+    ON df.file_id = vfs.file_id
+ORDER BY AvgReadLatency_MS DESC;
+```
+
+**How to interpret:** Check whether the request has `PAGEIOLATCH_%` or `WRITELOG` waits, whether the query is performing unexpected reads, and whether the file/storage latency increased during the incident. These totals are cumulative: a high lifetime average is not proof that storage is slow right now.
+
+**Possible correction:** Improve the access path, reduce unnecessary I/O, fix storage throttling/latency, or reduce log pressure. Do not create a new index simply because you saw one I/O wait.
+
+---
+
+## 13. Alternative branch D — The server has rows, but the client isn't consuming them
+
+The application may fetch rows one at a time and perform expensive processing before asking for the next row. SQL Server could then wait for the client to accept more results.
+
+### SQL Script 12 — Identify active network-consumption waits
+
+```sql
+/*
+CASE 010 - SCRIPT 12
+PURPOSE:
+  Identify currently active user requests waiting on client consumption.
+SAFETY: Read-only.
+*/
+SELECT
+    r.session_id,
+    s.program_name,
+    r.status,
+    r.wait_type,
+    r.wait_time AS CurrentWait_MS,
+    r.total_elapsed_time AS Elapsed_MS,
+    r.cpu_time AS CPU_MS,
+    r.row_count AS RowsReturnedSoFar
+FROM sys.dm_exec_requests AS r
+JOIN sys.dm_exec_sessions AS s
+    ON s.session_id = r.session_id
+WHERE r.wait_type = N'ASYNC_NETWORK_IO'
+ORDER BY r.wait_time DESC;
+```
+
+**How to interpret:** This wait can indicate delayed result consumption. It does not prove a network link is faulty. Ask the application team to measure time spent reading the result stream, processing each row, serializing JSON, and sending the response to the user.
+
+**Possible correction:** Return only necessary columns and rows, improve streaming/batching, reduce N+1 processing, or repair actual network and client bottlenecks.
+
+**Don't confuse server-side SQL completion with end-to-end application latency.** A server query may run quickly while the application spends another 15 seconds transforming its response.
+
+---
+
+## 14. Step 6 — Use Query Store to see whether this happens repeatedly
+
+A live DMV snapshot is useful during the incident, but it disappears when the request finishes. Query Store may provide a historical picture of query runtime and wait categories if it was enabled and capturing the workload.
+
+### SQL Script 13 — Query Store wait categories for the slow statement
+
+```sql
+/*
+CASE 010 - SCRIPT 13
+PURPOSE:
+  Identify captured wait categories for a known Query Store query ID.
+SAFETY: Read-only.
+RUN IN: The affected database.
+IMPORTANT:
+  - Replace @QueryId.
+  - Query Store wait-stat capture must be enabled.
+  - Values are aggregated and are NOT individual-request waits.
+*/
+DECLARE @QueryId bigint = 1832;
+
+SELECT TOP (20)
+    p.query_id,
+    ws.wait_category_desc,
+    SUM(ws.total_query_wait_time_ms) AS TotalWait_MS
+FROM sys.query_store_wait_stats AS ws
+JOIN sys.query_store_plan AS p
+    ON p.plan_id = ws.plan_id
+JOIN sys.query_store_runtime_stats_interval AS i
+    ON i.runtime_stats_interval_id = ws.runtime_stats_interval_id
+WHERE p.query_id = @QueryId
+  AND i.end_time >= DATEADD(HOUR, -24, SYSUTCDATETIME())
+GROUP BY p.query_id, ws.wait_category_desc
+ORDER BY TotalWait_MS DESC;
+```
+
+### How to read it
+
+If **Lock** dominates the query's captured wait categories during the relevant period, compare that period against the application timeouts and the live blocking evidence. If I/O, memory, CPU, or network-related categories dominate, follow the corresponding branch.
+
+Query Store wait categories are grouped information. They do not identify a particular head blocking session or prove the entire application p95 latency.
+
+### SQL Script 14 — Query Store runtime trend for the same query
+
+```sql
+/*
+CASE 010 - SCRIPT 14
+PURPOSE:
+  Compare average query duration and CPU by capture interval.
+SAFETY: Read-only.
+NOTE: Duration/CPU in Query Store are reported in microseconds.
+*/
+DECLARE @QueryId bigint = 1832;
+
+SELECT
+    i.start_time AS IntervalStartUTC,
+    SUM(rs.count_executions) AS Executions,
+    CAST(
+        SUM(rs.avg_duration * rs.count_executions) /
+        NULLIF(SUM(rs.count_executions), 0) / 1000.0
+        AS decimal(18,2)
+    ) AS AvgDuration_MS,
+    CAST(
+        SUM(rs.avg_cpu_time * rs.count_executions) /
+        NULLIF(SUM(rs.count_executions), 0) / 1000.0
+        AS decimal(18,2)
+    ) AS AvgCPU_MS
+FROM sys.query_store_plan AS p
+JOIN sys.query_store_runtime_stats AS rs
+    ON rs.plan_id = p.plan_id
+JOIN sys.query_store_runtime_stats_interval AS i
+    ON i.runtime_stats_interval_id = rs.runtime_stats_interval_id
+WHERE p.query_id = @QueryId
+  AND rs.execution_type = 0
+  AND i.end_time >= DATEADD(HOUR, -24, SYSUTCDATETIME())
+GROUP BY i.start_time
+ORDER BY i.start_time DESC;
+```
+
+**Interpretation:** If average duration jumps while average CPU per execution remains stable, waiting is a plausible factor. Compare like-for-like parameters, workload volume, plans and Query Store wait categories. Average SQL duration here is **not** the application's p95.
+
+---
+
+## 15. Azure SQL Database: check the resource limits before blaming an idle server
+
+On Azure SQL Database, the service-tier limits matter more than an on-premises host CPU reading. A database may hit worker, data I/O, or log-write constraints while a larger host has spare capacity.
+
+### SQL Script 15 — Azure SQL Database only
+
+```sql
+/*
+CASE 010 - SCRIPT 15
+PURPOSE:
+  Review recent Azure SQL Database resource consumption.
+SAFETY: Read-only.
+NOT FOR: Azure SQL Managed Instance.
+DETAIL: Approximately 15-second rows, roughly 1 hour retained.
+*/
+SELECT TOP (40)
+    end_time AS IntervalEndUTC,
+    avg_cpu_percent,
+    avg_data_io_percent,
+    avg_log_write_percent,
+    max_worker_percent
+FROM sys.dm_db_resource_stats
+ORDER BY end_time DESC;
+```
+
+If `max_worker_percent` stays close to 100% around the incident, investigate worker pressure and blocked or overly concurrent work. If CPU is low but log-write percentage is saturated, examine the write workload. This is not necessarily the same kind of issue as the sample lock blocker.
+
+**Managed Instance:** Use the MI-specific `sys.server_resource_stats` in the appropriate context plus Azure Monitor. Do not run the Azure SQL Database-only resource view as if all managed cloud products expose identical telemetry.
+
+**Hybrid deployments:** Compare SQL execution duration with application gateway time, network round-trip, connection-acquisition time, and client processing. The delay may happen outside the database.
+
+---
+
+## 16. Decision table — what should the DBA do next?
+
+| Confirmed evidence | First practical step | Lasting correction direction |
+|---|---|---|
+| `LCK_M_%`, positive blocker ID | Identify head blocker and transaction | Shorter transactions, correct app commit/rollback |
+| Sleeping blocker, open transaction, matching locks | Contact owner; establish business state | Fix error paths, connection lifecycle, transaction scope |
+| `RESOURCE_SEMAPHORE` and memory-grant queue | Examine grants and heavy concurrent queries | Query/estimate tuning; capacity if justified |
+| `THREADPOOL` and queued work | Investigate worker consumption and blocked requests | Reduce concurrency, solve blocking, optimize workload |
+| `PAGEIOLATCH_%` and slow file reads | Check physical I/O and access plan | Improve read path or storage configuration |
+| `WRITELOG` and log throughput pressure | Check log-write metrics and transaction rate | Reduce unnecessary writes, improve log throughput |
+| `ASYNC_NETWORK_IO` | Trace client fetching and payload size | Fix result transfer/consumption or network if proven |
+| Query healthy but API slow | Trace application request stages | Fix connection pool, external dependency, serialization |
+
+A single suspicious wait is insufficient. We need corroborating evidence that explains the customer-visible delay.
+
+---
+
+## 17. Step 7 — Safe mitigation for the example blocking incident
+
+Our case's best-supported explanation is a transaction in the `OrderProcessingService` holding an incompatible lock. So what should we do right now?
+
+### Response sequence under incident control
+
+1. **Record evidence:** Affected query, wait type, blocked sessions, head blocker, transaction age, application identity, and business impact.
+2. **Confirm ownership:** Ask the responsible application team what order-processing operation is in progress and whether it is safe to finish or abort.
+3. **Prefer owner-controlled completion:** Correctly **COMMIT** or **ROLLBACK** the transaction in the session where it is running, if its business state is understood.
+4. **Escalate if necessary:** If the application cannot recover, discuss approved session termination with the incident commander. Consider transaction rollback time and high-availability consequences.
+5. **Monitor recovery:** Watch blocked-request count and application p95 while checking transaction correctness.
+
+### Do not run these reflexively
+
+```sql
+/*
+DANGEROUS EXAMPLES — DO NOT EXECUTE AS A TROUBLESHOOTING SHORTCUT.
+
+KILL 91;             -- May initiate a lengthy rollback.
+DBCC FREEPROCCACHE;  -- Invalidates plan cache; may trigger compile storm.
+DBCC DROPCLEANBUFFERS; -- Removes clean data pages from cache.
+
+These are NOT generic performance remedies.
+*/
+```
+
+**Why the caution?** The wrong session could be executing a legitimate financial transaction, a rollback might take longer than the original wait, and clearing caches can make unrelated applications slower.
+
+### What success looks like
+
+When the approved transaction completes or rolls back, the blocked SELECT should be able to proceed. The server didn't suddenly become faster at using CPU. The requested lock became available.
+
+---
+
+## 18. Step 8 — Permanent fix: make application transactions reliable
+
+Suppose the code did something like this:
+
+```text
+Begin transaction
+Update order status
+Call external payment or notification service
+Exception occurs
+Connection returns without a reliable rollback
+```
+
+The underlying design problem is that a database transaction remains open while the application waits on an external dependency or fails to clean up after an error.
+
+A more robust design should generally:
+
+- Keep a transaction's scope as short as business correctness allows.
+- Avoid holding database locks while waiting for HTTP, email, or payment APIs.
+- Handle errors and cancellations with explicit rollback behavior.
+- Use reliable application transaction disposal/cleanup and appropriate timeouts.
+- Use idempotent or outbox-based patterns when coordinating external services, instead of pretending external calls are part of a simple SQL transaction.
+- Test the **failure path**, not only the successful checkout path.
+
+### SQL Script 16 — Defensive transaction pattern (code-review illustration)
+
+```sql
+/*
+CASE 010 - SCRIPT 16
+PURPOSE:
+  Illustrate a short transaction with reliable error handling.
+STATUS: COMMENTED-OUT DESIGN EXAMPLE — DO NOT RUN IN PRODUCTION.
+ASSUMES dbo.Orders(OrderID, OrderStatus) exists.
+
+In production, replace with reviewed stored-procedure/application code.
+*/
+
+/*
+SET XACT_ABORT ON;
+DECLARE @OrderID bigint = 105728;
+DECLARE @NewStatus nvarchar(30) = N'Processed';
+
+BEGIN TRY
+    BEGIN TRANSACTION;
+
+    UPDATE dbo.Orders
+       SET OrderStatus = @NewStatus
+     WHERE OrderID = @OrderID;
+
+    -- Keep expensive external calls OUTSIDE this transaction.
+    -- Verify affected row count and business invariants here.
+
+    COMMIT TRANSACTION;
+END TRY
+BEGIN CATCH
+    IF XACT_STATE() <> 0
+        ROLLBACK TRANSACTION;
+    THROW;
+END CATCH;
+*/
+```
+
+**Instructor note:** `SET XACT_ABORT ON` and TRY/CATCH improve error handling, but they are not substitutes for correct application connection management. Validate retry semantics, row-count expectations, isolation level, and concurrent updates before deployment. Never “fix” lock waiting by scattering `NOLOCK` hints over financial queries; dirty reads can produce wrong results.
+
+---
+
+## 19. Step 9 — Verify under incident-like conditions
+
+A query returning quickly once after the incident is not enough. We must establish that the *same business request* now meets its objectives when tested at comparable concurrency.
+
+### SQL Script 17 — Confirm whether blocking remains
+
+```sql
+/*
+CASE 010 - SCRIPT 17
+PURPOSE:
+  Count currently blocked user requests in this scope.
+SAFETY: Read-only.
+NOTE: Use alongside application p95 and Query Store metrics.
+*/
+SELECT
+    SYSUTCDATETIME() AS CaptureTimeUTC,
+    COUNT(*) AS BlockedUserRequests,
+    MAX(r.wait_time) AS LongestCurrentWait_MS
+FROM sys.dm_exec_requests AS r
+JOIN sys.dm_exec_sessions AS s
+    ON s.session_id = r.session_id
+WHERE s.is_user_process = 1
+  AND r.blocking_session_id > 0;
+```
+
+### Example before-and-after validation
+
+| Metric | Before | After approved transaction correction |
+|---|---:|---:|
+| Order Status API p95 | 19.1 sec | 32 ms |
+| Tiny SQL statement elapsed | 18.6 sec | 9 ms |
+| SQL request CPU | 3 ms | 3 ms |
+| Concurrent blocked requests | 28 | 0 |
+| Application timeout rate | 11% | 0.1% |
+| Returned order status | Correct | Still correct |
+
+These are **illustrative**, not results measured on a SQL Server instance.
+
+Note the CPU value: it barely changes. That's exactly the point of this case. We didn't accelerate the CPU calculation; we removed the reason the query was waiting.
+
+### Final production acceptance criteria
+
+- The incident's **specific wait** is no longer occurring abnormally.
+- Blocking counts and wait duration return to a comparable healthy level.
+- API p95/p99, timeout rate, and business transaction outcomes recover.
+- The application remains correct under concurrent reads and writes.
+- The corrective change has a rollback plan and owner.
+- Observability is sufficient to detect the same failure in the future.
+
+---
+
+## 20. Hands-on lab — reproduce a tiny blocked query safely
+
+**Nonproduction only.** Use a disposable test database. The scripts below intentionally create a blocking scenario. Do not run them on a live business table, and do not leave the Session A transaction open after the exercise.
+
+If your database uses read-committed snapshot isolation, the lab deliberately uses `READCOMMITTEDLOCK` on the reader to demonstrate traditional locking behavior. Production reads under row-versioning isolation may behave differently.
+
+### LAB A — Prepare a tiny table in a disposable test database
+
+```sql
+/* LAB 010-A — NONPRODUCTION ONLY */
+CREATE TABLE dbo.Case010OrderLab
+(
+    OrderID int NOT NULL PRIMARY KEY,
+    OrderStatus varchar(20) NOT NULL
+);
+
+INSERT INTO dbo.Case010OrderLab (OrderID, OrderStatus)
+VALUES (105728, 'Pending');
+```
+
+### LAB B — In SSMS Session A, start a transaction and leave it open
+
+```sql
+/* LAB 010-B — SESSION A — NONPRODUCTION ONLY */
+BEGIN TRANSACTION;
+
+UPDATE dbo.Case010OrderLab
+SET OrderStatus = 'Processing'
+WHERE OrderID = 105728;
+
+-- Intentionally DO NOT COMMIT YET.
+-- Keep this SSMS window open only for the brief lab.
+-- ROLLBACK TRANSACTION;  -- Run this when instructed below.
+```
+
+### LAB C — In a separate SSMS Session B, run the tiny SELECT
+
+```sql
+/* LAB 010-C — SESSION B — NONPRODUCTION ONLY */
+SELECT OrderStatus
+FROM dbo.Case010OrderLab WITH (READCOMMITTEDLOCK)
+WHERE OrderID = 105728;
+```
+
+The SELECT waits because Session A holds a conflicting lock. Leave Session B waiting briefly and move to a third connection.
+
+### LAB D — In SSMS Session C, inspect the wait
+
+```sql
+/* LAB 010-D — SESSION C — NONPRODUCTION ONLY */
+SELECT
+    session_id,
+    blocking_session_id,
+    wait_type,
+    wait_time AS CurrentWait_MS,
+    cpu_time AS CPU_MS,
+    total_elapsed_time AS Elapsed_MS
+FROM sys.dm_exec_requests
+WHERE blocking_session_id > 0;
+```
+
+Notice the difference between elapsed and CPU. **Now return to Session A and run `ROLLBACK TRANSACTION;`.** Session B should then proceed. Cleanup after all sessions finish:
+
+```sql
+/* LAB 010-E — CLEANUP — NONPRODUCTION ONLY */
+DROP TABLE dbo.Case010OrderLab;
+```
+
+**What this teaches:** The SELECT itself did not become computationally expensive. It was delayed by an incompatible lock. One session's transaction behavior affected another session's response time.
+
+**Lab safety:** Use unique disposable objects. Do not repeat the blocking lab in production, and be aware that actual locking behavior can vary by isolation level and service configuration.
+
+---
+
+## 21. The one-page emergency DBA quick-fix card
+
+### CASE 010 — Tiny query, huge duration, low CPU
+
+**START:** Get the application request ID, database, time window, and the exact SQL/parameter values.
+
+**RUN:** Script 02 (`sys.dm_exec_requests`). Find `wait_type`, `blocking_session_id`, request CPU, and elapsed.
+
+**IF A POSITIVE BLOCKER APPEARS:** Run Scripts 04–08. Identify the head blocker, verify its transaction and locks, contact the owner. **Never terminate a mystery session.**
+
+**IF NO BLOCKER APPEARS:** Use Script 03 and follow the evidence: workers (09), memory grants (10), storage (11), client consumption (12), Query Store (13–14), Azure DB capacity (15).
+
+**FIX:** Use approved, reversible containment first. Then correct the transaction/application/resource problem that evidence supports.
+
+**VERIFY:** Use Script 17 plus server-side and end-to-end application p95, timeouts, correctness, and concurrency.
+
+### Three questions to ask before incident closure
+
+1. Can we explain exactly **where the missing seconds went**?
+2. Does the proposed fix prevent the failure **without changing the correct business result**?
+3. Do we have monitoring to catch it before the next customer calls?
+
+---
+
+## 22. Senior DBA field notes — lessons learned the hard way
+
+**Field note 1 — Idle CPU can be a clue, not comfort.** An almost-idle server may host many waiting requests. User-perceived latency doesn't require CPU saturation.
+
+**Field note 2 — Blocking chains often have one root.** Fix the head blocker, not 25 individual blocked queries.
+
+**Field note 3 — Sleeping is not harmless.** A sleeping SQL session can still own an open transaction and hold locks.
+
+**Field note 4 — The last query isn't always the guilty query.** The most recent submitted batch might not be the statement that acquired the lock minutes earlier.
+
+**Field note 5 — A wait type is a starting point.** Validate it against transactions, locks, resources, Query Store, and application traces.
+
+**Field note 6 — Cloud monitoring has its own scope.** On-premise host metrics and Azure SQL Database service-tier metrics are not interchangeable.
+
+**Field note 7 — Correctness outranks the benchmark.** Faster incorrect order statuses, dirty reads, lost updates, or incomplete payments are not performance victories.
+
+**Field note 8 — Never use `NOLOCK` as a universal blocking cure.** Investigate row versioning, transaction boundaries, indexing, and intended isolation semantics instead.
+
+---
+
+## 23. Practice questions for the reader
+
+**Question 1.** A request has elapsed 25 seconds, used only 4 ms of CPU, and currently shows `LCK_M_S` blocked by session 92. What should you inspect before changing an index?
+
+*Expected reasoning:* Identify session 92, check its active/sleeping status, open transaction, lock ownership, and responsible application workflow.
+
+**Question 2.** Server CPU is 10%; the request has `ASYNC_NETWORK_IO`. Does this prove a network hardware problem?
+
+*Answer:* No. Investigate whether the application reads, processes, or serializes rows too slowly, as well as actual network metrics.
+
+**Question 3.** What does `blocking_session_id = -5` mean?
+
+*Answer:* It is not a normal user SPID. It indicates that a latch owner could not be determined/tracked in that context; it does not independently prove a performance incident.
+
+**Question 4.** Why is Query Store not enough to identify the exact sleeping blocker?
+
+*Answer:* Query Store summarizes query-level runtime and wait categories. Use live/session and transaction evidence to establish the blocking chain and owner.
+
+**Question 5.** After the block clears, CPU time is still 3 ms but elapsed time falls from 18,600 ms to 9 ms. Was the query fixed?
+
+*Answer:* The immediate waiting problem appears resolved. Confirm business correctness and stability under the same application concurrency; then fix the application transaction lifecycle to prevent recurrence.
+
+---
+
+## 24. Closing lesson — SQL Server wasn't slow; SQL Server was waiting
+
+For our Order Status query, the investigation led from a simple symptom to a specific, evidence-supported cause: a sleeping session kept a transaction open, held an incompatible lock, and delayed another query that needed almost no CPU.
+
+The permanent resolution is not “add two CPUs” or “rebuild every index.” It is to correct the transaction lifecycle and verify that failure paths clean up properly.
+
+> **The golden rule of Case 010:** Before making a slow query *run faster*, prove whether it is actually *running*.
+
+### Final six-step flow
+
+**Confirm the symptom → Inspect active requests → Identify the wait → Trace the owner or resource → Correct the proven cause → Verify business latency and correctness.**
+
+---
+
+### Editorial note
+
+This is a training manuscript with illustrative schema names, data, plans, and performance measurements. Scripts that depend on permissions, isolation level, environment topology, or product-specific capabilities must be reviewed and tested in the target environment. The chapter intentionally omits a separate bibliography section, matching the established format of the book.
+
+
+---
+
 ## Part II — CPU, Compilation and Parallelism
 
 <a id="case-011"></a>
