@@ -1,0 +1,1826 @@
+# SQL Performance Troubleshooting Playbook
+
+## A Step-by-Step Guide to Identifying, Diagnosing, and Resolving Database Performance Problems
+
+### 100 Real-World Troubleshooting Scenarios - 
+### SQL Server 2025 · On-Premises · Hybrid · Azure SQL Database · Managed Instance · Azure VMs
+
+**2026–2027 Professional Edition · 100 Symptom-First SQL Server Troubleshooting Cases**  
+**Author:** Ahsan Kabir  
+**Coverage:** SQL Server on-premises (including SQL Server 2025), hybrid SQL Server, SQL Server on Azure Virtual Machines, Azure SQL Database, Azure SQL Managed Instance  
+**Audience:** SQL Server DBAs, SREs, database developers, performance specialists, enterprise and cloud data architects  
+**Working status:** Proposed book blueprint and chapter idea catalog, not the completed manuscript.
+
+> **The operating principle:** Start with the symptom. Capture reliable evidence. Prove the root cause. Make a reversible change. Verify the improvement against a baseline.
+
+
+
+## How to use this book during an incident
+
+1. Find the closest **symptom** in the searchable case directory below.
+2. Establish scope and severity, record timestamp, application/service, database, build, compatibility level, hosting platform and recent changes.
+3. Capture a before-change baseline and safe evidence before changing SQL state. In time-critical incidents, follow the local incident-command process.
+4. Execute the **six numbered actions** in the selected case, adapting platform-specific tooling and permissions.
+5. Record who approved the mitigation and how it can be reversed; perform necessary application/data-integrity checks after the fix.
+6. Close the incident only after verification from SQL metrics **and** business transaction metrics. Escalate if the result is inconclusive.
+
+### Severity and change-safety guidance
+
+- **Observation:** Read-only DMVs, Query Store reports, execution plan review, Azure metrics and suitably filtered Extended Events are preferable first actions. Even diagnostic operations can impose overhead; sample selectively.
+- **Low-risk mitigation:** Reduce the frequency of a noncritical job, tune application throttling, or select a tested query-scoped approach, subject to operational approval.
+- **Change-controlled actions:** CREATE/DROP INDEX, UPDATE STATISTICS, Query Store plan forcing/unforcing, isolation-level changes, service-tier scale-up, VM/disk/cache modifications and availability-topology changes require validation and rollback.
+- **Potentially disruptive actions:** KILL, bulk cache clearing, service restarts, database-wide feature toggles, shrink, rebuilding large indexes and changing synchronous replication should **not** be reflexive first steps.
+- **Security:** Respect least privilege, mask customer identifiers and literals in traces/plan exports, and do not publish production SQL text or infrastructure identifiers.
+- **Performance metric discipline:** Compare like-for-like request mix and concurrency. A faster single statement is not a win if error rate, p95/p99 latency, write throughput or spend worsens.
+
+### Platform availability reminders
+
+| Tag | Scope | Diagnostic / operational caveat |
+|---|---|---|
+| ALL | Patterns apply across eligible SQL Server family services | Exact DMVs, permissions, Query Store/XE availability and engine/tier limits differ. |
+| SQL | SQL Server on-premises | Instance/OS configuration generally available with sufficient rights. |
+| VM | SQL Server on Azure Virtual Machines | Both guest SQL and Azure VM/disks/storage constraints matter. |
+| HYB | Hybrid and cross-environment applications | Correlate application/server/network/region latencies, not just SQL timing. |
+| DB | Azure SQL Database | No OS/host access; use database-scoped DMVs, Query Store and Azure Monitor; features depend on tier. |
+| MI | Azure SQL Managed Instance | More instance capabilities than Azure SQL DB, but still managed; supported update policy matters. |
+| SQL25 | SQL Server 2025 / 17.x | Check compatibility 170 and feature prerequisites; do not assume all features are on. |
+
+**Important 2025 feature gates:** OPPO requires compatible product support and database compatibility level **170** with `OPTIONAL_PARAMETER_OPTIMIZATION` enabled. PSP starts at compatibility **160** for eligible query shapes; 2025 includes additional enhancements at **170**. Optimized locking is available in SQL Server 2025 but not on by default; it is enabled by default in Azure SQL Database and in supported MI policies. Check the linked official documentation before enabling or changing any feature.
+
+## Case directory
+
+**Demand ratings:** VH = very high, H = high, E = emerging; these are editorial estimates, **not** measured Google search volume.
+
+### Part I — Incident Triage and Slow Queries
+
+| Case | Title | Demand | Applies to |
+|---:|---|:---:|---|
+| [001](#case-001) | Every Query Suddenly Becomes Slow | VH | ALL |
+| [002](#case-002) | One Query Is Slow While Others Remain Fast | VH | ALL |
+| [003](#case-003) | Queries Are Fast in SSMS but Slow in the Application | VH | ALL |
+| [004](#case-004) | Intermittent Slowdowns During Peak Business Hours | VH | ALL |
+| [005](#case-005) | Performance Collapses Immediately After Deployment | VH | ALL |
+| [006](#case-006) | A Dashboard Becomes Slow as Data Grows | H | ALL |
+| [007](#case-007) | First Execution After Restart Is Much Slower | H | ALL |
+| [008](#case-008) | Deep Pagination Gets Slower on Later Pages | H | ALL |
+| [009](#case-009) | Date-Range Searches Ignore an Available Index | VH | ALL |
+| [010](#case-010) | A Tiny Query Waits for Seconds Despite Idle CPU | VH | ALL |
+
+### Part II — CPU, Compilation and Parallelism
+
+| Case | Title | Demand | Applies to |
+|---:|---|:---:|---|
+| [011](#case-011) | SQL Server CPU Stays Near 100 Percent | VH | ALL |
+| [012](#case-012) | CPU Spikes Despite Stable Transaction Volume | VH | ALL |
+| [013](#case-013) | Unexpected Table Scans Consume Excessive CPU | VH | ALL |
+| [014](#case-014) | Ad Hoc SQL Floods the Plan Cache | H | SQL,VM,MI |
+| [015](#case-015) | Excessive Parallelism Increases CPU and Waits | H | ALL |
+| [016](#case-016) | Scalar Functions Make a Query CPU Bound | H | ALL |
+| [017](#case-017) | Statistics Maintenance Triggers New CPU Regressions | H | ALL |
+| [018](#case-018) | Frequent Recompiles Saturate CPU | H | ALL |
+| [019](#case-019) | High Concurrency Causes Spinlock Contention | E | SQL,VM,MI |
+| [020](#case-020) | Virtual Machine CPU Contention Slows SQL Server | H | VM,HYB |
+
+### Part III — Execution Plans, Indexes and Statistics
+
+| Case | Title | Demand | Applies to |
+|---:|---|:---:|---|
+| [021](#case-021) | A Query Scans Millions of Rows Instead of Seeking | VH | ALL |
+| [022](#case-022) | Key Lookups Dominate an Execution Plan | VH | ALL |
+| [023](#case-023) | Implicit Conversion Prevents Index Usage | VH | ALL |
+| [024](#case-024) | Outdated Statistics Produce Bad Row Estimates | VH | ALL |
+| [025](#case-025) | Parameter-Sensitive Plans Cause Unstable Runtime | VH | ALL |
+| [026](#case-026) | Cardinality Estimation Gets a Skewed Join Wrong | H | ALL |
+| [027](#case-027) | A Missing Covering Index Causes Excessive Reads | VH | ALL |
+| [028](#case-028) | Too Many Indexes Make Inserts and Updates Slow | H | ALL |
+| [029](#case-029) | The Optimizer Refuses to Use a Filtered Index | H | ALL |
+| [030](#case-030) | Columnstore Analytics Runs Slower Than Expected | H | SQL,VM,DB,MI |
+
+### Part IV — Blocking, Deadlocks and Concurrency
+
+| Case | Title | Demand | Applies to |
+|---:|---|:---:|---|
+| [031](#case-031) | A Blocking Chain Freezes an Entire Application | VH | ALL |
+| [032](#case-032) | Deadlock Victim Error 1205 Interrupts Transactions | VH | ALL |
+| [033](#case-033) | An Idle Session Holds Locks for Minutes | VH | ALL |
+| [034](#case-034) | Lock Escalation Causes Sudden Blocking | H | ALL |
+| [035](#case-035) | Readers Block Writers or Writers Block Readers | VH | ALL |
+| [036](#case-036) | Serializable Transactions Create a Hotspot | H | ALL |
+| [037](#case-037) | Last-Page Insert Contention Slows High-Volume Inserts | H | ALL |
+| [038](#case-038) | Application Timeouts Leave Transactions Open | VH | ALL |
+| [039](#case-039) | Snapshot Isolation Causes Version Store Pressure | H | ALL |
+| [040](#case-040) | Hot-Row Updates Still Serialize Under Optimized Locking | E | SQL25,DB,MI |
+
+### Part V — Memory, Spills and tempdb
+
+| Case | Title | Demand | Applies to |
+|---:|---|:---:|---|
+| [041](#case-041) | RESOURCE_SEMAPHORE Waits Make Queries Stall | VH | ALL |
+| [042](#case-042) | Sort Spills Flood tempdb | H | ALL |
+| [043](#case-043) | Hash Join Spills Cause Sudden Slowdowns | H | ALL |
+| [044](#case-044) | The Operating System Pressures SQL Server Memory | VH | SQL,VM |
+| [045](#case-045) | Plan Cache Bloat Wastes SQL Server Memory | H | SQL,VM,MI |
+| [046](#case-046) | One Query Requests an Enormous Memory Grant | VH | ALL |
+| [047](#case-047) | Memory Grant Feedback Does Not Stabilize Performance | E | SQL,VM,DB,MI |
+| [048](#case-048) | tempdb Allocation Latches Limit Throughput | VH | SQL,VM,MI |
+| [049](#case-049) | tempdb Log Growth Interrupts Batch Processing | H | SQL,VM,MI |
+| [050](#case-050) | tempdb Metadata Contention Slows Temporary Table Workloads | H | SQL,VM,MI |
+
+### Part VI — Storage, Log Files and I/O Bottlenecks
+
+| Case | Title | Demand | Applies to |
+|---:|---|:---:|---|
+| [051](#case-051) | PAGEIOLATCH Waits Indicate Slow Reads | VH | ALL |
+| [052](#case-052) | WRITELOG Waits Delay Every Commit | VH | ALL |
+| [053](#case-053) | Large Transactions Saturate Log Throughput | H | ALL |
+| [054](#case-054) | IO_COMPLETION Waits Persist During Data Operations | H | SQL,VM,MI |
+| [055](#case-055) | ASYNC_NETWORK_IO Waits Slow Result Delivery | H | ALL |
+| [056](#case-056) | File Autogrowth Pauses Production Queries | VH | ALL |
+| [057](#case-057) | Too Many Virtual Log Files Slow Recovery | H | SQL,VM,MI |
+| [058](#case-058) | Index Maintenance Competes with OLTP Work | H | ALL |
+| [059](#case-059) | Backups Consume the I/O Bandwidth Needed by Queries | H | SQL,VM,MI |
+| [060](#case-060) | Frequent File Shrinks Trigger Repeat Performance Problems | H | ALL |
+
+### Part VII — Query Store, Extended Events and Wait Forensics
+
+| Case | Title | Demand | Applies to |
+|---:|---|:---:|---|
+| [061](#case-061) | Query Store Stops Capturing Important Evidence | H | ALL |
+| [062](#case-062) | A Forced Plan Becomes Worse as Data Changes | H | ALL |
+| [063](#case-063) | A Critical Query Is Missing from Query Store | H | ALL |
+| [064](#case-064) | Query-Level Wait Patterns Change After a Release | H | ALL |
+| [065](#case-065) | Extended Events Collection Adds Too Much Overhead | H | SQL,VM,MI |
+| [066](#case-066) | Deadlock Graphs Are Missing During an Incident | VH | ALL |
+| [067](#case-067) | Lifetime Wait Stats Point to the Wrong Bottleneck | H | SQL,VM,MI |
+| [068](#case-068) | CXPACKET and CXCONSUMER Are Misinterpreted | H | ALL |
+| [069](#case-069) | SOS_SCHEDULER_YIELD Is Misdiagnosed as I/O | H | SQL,VM,MI |
+| [070](#case-070) | Resource Governor Limits an Otherwise Healthy Workload | E | SQL,VM,MI |
+
+### Part VIII — Always On, Hybrid Connectivity and Availability
+
+| Case | Title | Demand | Applies to |
+|---:|---|:---:|---|
+| [071](#case-071) | HADR_SYNC_COMMIT Slows User Transactions | H | SQL,VM,HYB |
+| [072](#case-072) | Secondary Replica Redo Queue Keeps Growing | H | SQL,VM,HYB |
+| [073](#case-073) | Availability Group Send Queue Creates Data Lag | H | SQL,VM,HYB |
+| [074](#case-074) | Read-Only Routing Directs Queries to a Slow Replica | H | SQL,VM,HYB |
+| [075](#case-075) | Failover Causes Long Reconnection Times | H | SQL,VM,HYB |
+| [076](#case-076) | Synchronous Cross-Region Replicas Raise Commit Latency | H | SQL,VM,HYB |
+| [077](#case-077) | Log Shipping Secondary Falls Behind | H | SQL,VM,HYB |
+| [078](#case-078) | Distributed Availability Groups Have Unstable Lag | E | SQL,VM,HYB |
+| [079](#case-079) | Hybrid Application-to-Database Latency Is Excessive | H | HYB,VM,DB,MI |
+| [080](#case-080) | Linked-Server Queries Stall Across Environments | H | SQL,VM,HYB,MI |
+
+### Part IX — Azure SQL Database, Managed Instance and Azure VMs
+
+| Case | Title | Demand | Applies to |
+|---:|---|:---:|---|
+| [081](#case-081) | Azure SQL Database CPU Reaches Its Compute Limit | VH | DB |
+| [082](#case-082) | Azure SQL Database Data I/O Reaches 100 Percent | VH | DB |
+| [083](#case-083) | Azure SQL Log Write Percent Stays Saturated | H | DB |
+| [084](#case-084) | DTU or vCore Sizing Does Not Match Workload | H | DB |
+| [085](#case-085) | Azure SQL Serverless Resume Adds Connection Delay | H | DB |
+| [086](#case-086) | One Elastic Pool Database Affects Other Databases | H | DB |
+| [087](#case-087) | Managed Instance General Purpose Storage Is Latency Bound | H | MI |
+| [088](#case-088) | Managed Instance Reaches Worker or Session Limits | H | MI |
+| [089](#case-089) | SQL Server on Azure VM Hits Disk or VM IOPS Limits | VH | VM |
+| [090](#case-090) | Azure VM tempdb Storage Configuration Causes Slowdowns | H | VM |
+
+### Part X — SQL Server 2025, Upgrades, Automation and Validation
+
+| Case | Title | Demand | Applies to |
+|---:|---|:---:|---|
+| [091](#case-091) | A Compatibility-Level Upgrade Regresses Queries | VH | SQL25,DB,MI |
+| [092](#case-092) | Optional Parameter Plan Optimization Does Not Engage | E | SQL25,DB |
+| [093](#case-093) | Parameter Sensitive Plan Optimization Is Ineffective | H | SQL,VM,DB,MI |
+| [094](#case-094) | Optimized Locking Is Disabled or Misconfigured | E | SQL25,DB,MI |
+| [095](#case-095) | Dynamic SQL Compilation Storms Reduce Throughput | E | SQL25 |
+| [096](#case-096) | Degree of Parallelism Feedback Causes Plan Variability | E | SQL,VM,DB,MI |
+| [097](#case-097) | Cardinality Estimation Feedback Is Not Helping | E | SQL,VM,DB,MI |
+| [098](#case-098) | Automatic Tuning Recommendations Need Human Review | E | DB,SQL25 |
+| [099](#case-099) | AI-Generated Index Advice Harms Write Throughput | E | ALL |
+| [100](#case-100) | An Optimization Looks Faster but Fails End-to-End SLAs | H | ALL |
+
+---
+
+# Detailed Resolution Runbooks
+
+Each case contains **one symptom statement and six reproducible investigation/response actions**. The actions are decision aids: do not apply fixes until observations support that root cause.
+
+## Part I — Incident Triage and Slow Queries
+
+<a id="case-001"></a>
+### Case 001 — Every Query Suddenly Becomes Slow
+
+**Observed symptom:** Broad application slowdown.  
+**Primary starting evidence:** Compare baseline, waits, OS and app telemetry.  
+**Applies to:** `ALL` · **Reader-demand estimate:** `VH`
+
+1. **Confirm and scope.** Confirm the reported behavior (“Broad application slowdown”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Correlate incident start with SQL waits, OS/VM CPU, disk latency, connection pool, application telemetry and recent changes.
+3. **Isolate root cause.** Compare one simple server-side query with its end-to-end application call; identify whether time accrues inside SQL or outside.
+4. **Mitigate safely.** Throttle a confirmed runaway workload or revert the most recent problematic release under incident command. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Repair the measured bottleneck: unblock transactions, correct resource pressure, fix network, or tune the responsible statement. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Re-run representative business transactions and confirm p95 latency, timeouts, CPU and waits return to baseline. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+<a id="case-002"></a>
+### Case 002 — One Query Is Slow While Others Remain Fast
+
+**Observed symptom:** One endpoint has high latency.  
+**Primary starting evidence:** Query Store, actual plan and query-level waits.  
+**Applies to:** `ALL` · **Reader-demand estimate:** `VH`
+
+1. **Confirm and scope.** Confirm the reported behavior (“One endpoint has high latency”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Retrieve the affected query_id and before/after plans from Query Store; capture actual plan in a safe test environment.
+3. **Isolate root cause.** Compare parameter values, actual versus estimated rows, reads, CPU time and query-level waits against a healthy execution.
+4. **Mitigate safely.** If a known-good plan exists, consider temporary Query Store forcing with monitoring and a clear unforce plan. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Rewrite non-SARGable predicates, correct estimates, update targeted statistics or add a benchmarked index. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Check elapsed time, CPU, logical reads and row correctness across typical and outlier parameters. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+<a id="case-003"></a>
+### Case 003 — Queries Are Fast in SSMS but Slow in the Application
+
+**Observed symptom:** App-only timeouts.  
+**Primary starting evidence:** Compare parameters, SET options, fetch time and network.  
+**Applies to:** `ALL` · **Reader-demand estimate:** `VH`
+
+1. **Confirm and scope.** Confirm the reported behavior (“App-only timeouts”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Capture application RPC parameters, data types, connection SET options, timeouts and its actual result-consumption duration.
+3. **Isolate root cause.** Reproduce from SSMS using the identical parameter values and SET options; separate database duration from network/fetch time.
+4. **Mitigate safely.** Limit excessive fetched rows or temporarily mitigate the impacted endpoint while gathering connection telemetry. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Parameterize calls correctly, align types, resolve plan differences and optimize client-side row processing. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Compare end-to-end and server-only p95 latency with the same payload and user concurrency. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+<a id="case-004"></a>
+### Case 004 — Intermittent Slowdowns During Peak Business Hours
+
+**Observed symptom:** Latency spikes at peak load.  
+**Primary starting evidence:** Correlate resource metrics, waits and concurrency.  
+**Applies to:** `ALL` · **Reader-demand estimate:** `VH`
+
+1. **Confirm and scope.** Confirm the reported behavior (“Latency spikes at peak load”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Overlay Query Store runtime windows with CPU, log throughput, blocking, batch requests and scheduled jobs.
+3. **Isolate root cause.** Reproduce peak concurrency in staging, checking if latency tracks saturation, lock queues or plan changes.
+4. **Mitigate safely.** Reschedule noncritical batch jobs or rate-limit peak callers if approved. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Tune top resource consumers, shorten transactions, add capacity only if measured contention remains. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Compare peak-hour p95 latency, queue depth, throughput and resource headroom on equivalent business days. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+<a id="case-005"></a>
+### Case 005 — Performance Collapses Immediately After Deployment
+
+**Observed symptom:** New release triggers a spike.  
+**Primary starting evidence:** Correlate release timestamp with Query Store plans.  
+**Applies to:** `ALL` · **Reader-demand estimate:** `VH`
+
+1. **Confirm and scope.** Confirm the reported behavior (“New release triggers a spike”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Find the deployment time and compare Query Store plan IDs, SQL changes, schema changes and application release metrics.
+3. **Isolate root cause.** Separate query-plan regression from additional traffic, data changes, migrations or new indexes.
+4. **Mitigate safely.** Roll back the implicated deployment or force a verified prior plan under change control. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Correct the code/index/statistics or compatibility change; remove temporary forced plan once stable. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Run the release regression suite and compare p95, query reads, errors and CPU with pre-release baseline. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+<a id="case-006"></a>
+### Case 006 — A Dashboard Becomes Slow as Data Grows
+
+**Observed symptom:** Read-heavy report latency.  
+**Primary starting evidence:** Track logical reads, scans and filter selectivity.  
+**Applies to:** `ALL` · **Reader-demand estimate:** `H`
+
+1. **Confirm and scope.** Confirm the reported behavior (“Read-heavy report latency”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Measure dashboard query reads, joins, scans, estimated row counts and data-volume growth over time.
+3. **Isolate root cause.** Test selective date/customer filters and identify whether joins or client rendering dominate.
+4. **Mitigate safely.** Temporarily constrain date ranges or switch to a precomputed report if business-approved. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Create tested covering/filtered indexes, aggregate incrementally and rewrite repeated scans. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Verify dashboard correctness and p95 load time at current and projected data volumes. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+<a id="case-007"></a>
+### Case 007 — First Execution After Restart Is Much Slower
+
+**Observed symptom:** Cold-cache first-use delay.  
+**Primary starting evidence:** Compare compilation, physical I/O and warm-cache behavior.  
+**Applies to:** `ALL` · **Reader-demand estimate:** `H`
+
+1. **Confirm and scope.** Confirm the reported behavior (“Cold-cache first-use delay”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Record cache state, physical reads, compilation time and elapsed time on first and subsequent executions.
+3. **Isolate root cause.** Compare cold-cache slowdown from storage reads with one-time expensive compilation or initialization.
+4. **Mitigate safely.** Prewarm critical application paths through normal safe requests when an operational need is proven. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Optimize large cold-start reads, compile-heavy queries and startup dependency patterns instead of indiscriminately clearing cache. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Test after a controlled restart in nonproduction and compare first-run, steady-state and storage metrics. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+<a id="case-008"></a>
+### Case 008 — Deep Pagination Gets Slower on Later Pages
+
+**Observed symptom:** Page 1000 loads slowly.  
+**Primary starting evidence:** Compare OFFSET/FETCH plans and rows scanned.  
+**Applies to:** `ALL` · **Reader-demand estimate:** `H`
+
+1. **Confirm and scope.** Confirm the reported behavior (“Page 1000 loads slowly”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Measure offset size, rows read and execution plan for early and deep result pages.
+3. **Isolate root cause.** Compare OFFSET/FETCH with keyset pagination using stable unique sort keys.
+4. **Mitigate safely.** Cap excessively deep page requests where product requirements allow. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Use seek-based pagination with supporting ordered index; handle duplicate sort keys deterministically. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Check page continuity, no missing/duplicate rows and stable latency for shallow and deep navigation. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+<a id="case-009"></a>
+### Case 009 — Date-Range Searches Ignore an Available Index
+
+**Observed symptom:** Filtering produces scans.  
+**Primary starting evidence:** Inspect SARGability and actual predicates.  
+**Applies to:** `ALL` · **Reader-demand estimate:** `VH`
+
+1. **Confirm and scope.** Confirm the reported behavior (“Filtering produces scans”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Inspect actual seek/scan predicates, conversions and expressions applied to the indexed date column.
+3. **Isolate root cause.** Test a half-open range predicate using parameters of the correct type against an equivalent data set.
+4. **Mitigate safely.** Reduce affected search range temporarily without changing semantics if approved. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Replace functions on the filtered column with SARGable `>= @Start AND < @End` range logic and validate index design. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Compare read counts, plan shape and boundary-date correctness including time zones and midnight cases. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+<a id="case-010"></a>
+### Case 010 — A Tiny Query Waits for Seconds Despite Idle CPU
+
+**Observed symptom:** Low CPU but high elapsed time.  
+**Primary starting evidence:** Inspect session wait type and blocking session.  
+**Applies to:** `ALL` · **Reader-demand estimate:** `VH`
+
+1. **Confirm and scope.** Confirm the reported behavior (“Low CPU but high elapsed time”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Check sys.dm_exec_requests for wait_type, wait_time, blocking_session_id and elapsed versus CPU time.
+3. **Isolate root cause.** Determine whether the delay is a lock, scheduler, I/O, network, memory grant or external wait.
+4. **Mitigate safely.** If blocked, contact the owning transaction team; avoid killing an unidentified head blocker. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Remove the proved wait source: shorten transaction, repair resource, reduce result transfer or correct client behavior. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Repeat the tiny query during incident-like load and confirm wait time and p95 latency normalize. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+## Part II — CPU, Compilation and Parallelism
+
+<a id="case-011"></a>
+### Case 011 — SQL Server CPU Stays Near 100 Percent
+
+**Observed symptom:** Sustained high CPU.  
+**Primary starting evidence:** Identify top CPU query hashes and plans.  
+**Applies to:** `ALL` · **Reader-demand estimate:** `VH`
+
+1. **Confirm and scope.** Confirm the reported behavior (“Sustained high CPU”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Rank active and historical statements by CPU, logical reads, executions and plan changes; check OS versus SQL process CPU.
+3. **Isolate root cause.** Determine whether high CPU is attributable to query execution, compilation, external services or virtualization.
+4. **Mitigate safely.** Pause an approved runaway batch or throttle identified hot requests rather than restart the SQL service. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Reduce repeated scans, improve predicates/joins, update targeted statistics or address plan regression. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Compare sustained CPU, total worker time, throughput and p95 response under comparable load. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+<a id="case-012"></a>
+### Case 012 — CPU Spikes Despite Stable Transaction Volume
+
+**Observed symptom:** CPU rises without more requests.  
+**Primary starting evidence:** Compare pre/post plans and recompilations.  
+**Applies to:** `ALL` · **Reader-demand estimate:** `VH`
+
+1. **Confirm and scope.** Confirm the reported behavior (“CPU rises without more requests”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Overlay CPU timeline with batch volume, compile activity, Query Store plan IDs and recent changes.
+3. **Isolate root cause.** Check CPU per request: if volume is flat but per-query cost rises, locate the regressed query or expensive compile.
+4. **Mitigate safely.** Use a documented good plan as a temporary mitigation only if it is safe for representative parameters. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Correct the regression in SQL, statistics or application calls; remove forced plans after validation. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Verify CPU per request and execution counts return to historical patterns without increased waits. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+<a id="case-013"></a>
+### Case 013 — Unexpected Table Scans Consume Excessive CPU
+
+**Observed symptom:** High reads and processor use.  
+**Primary starting evidence:** Rank queries by CPU and logical reads.  
+**Applies to:** `ALL` · **Reader-demand estimate:** `VH`
+
+1. **Confirm and scope.** Confirm the reported behavior (“High reads and processor use”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Inspect top logical-read queries and actual plans for large scans or expensive residual filters.
+3. **Isolate root cause.** Confirm whether scans are necessary for the result cardinality or caused by missing selectivity and poor estimates.
+4. **Mitigate safely.** Reduce a nonessential batch/report scan frequency during peak time if possible. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Rewrite predicates, reduce projected columns and add measured selective indexes rather than following every missing-index hint. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Compare CPU, reads, plan choice and insert/update overhead before accepting the index. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+<a id="case-014"></a>
+### Case 014 — Ad Hoc SQL Floods the Plan Cache
+
+**Observed symptom:** Many single-use plans.  
+**Primary starting evidence:** Inspect plan-cache distribution and compilation rates.  
+**Applies to:** `SQL,VM,MI` · **Reader-demand estimate:** `H`
+
+1. **Confirm and scope.** Confirm the reported behavior (“Many single-use plans”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Inspect plan-cache single-use distribution, compile/sec and ad hoc query patterns on the supported platform.
+3. **Isolate root cause.** Determine whether literal-generated statements are bloating cache or whether plan reuse would cause parameter sensitivity.
+4. **Mitigate safely.** Disable a poorly behaved application query generator path temporarily if it is overwhelming service. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Use sp_executesql/typed parameters, safe ORM parameterization and carefully assess optimize-for-ad-hoc-workloads where available. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Monitor compilation CPU, cache size, execution correctness and parameter-skew regressions after change. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+<a id="case-015"></a>
+### Case 015 — Excessive Parallelism Increases CPU and Waits
+
+**Observed symptom:** High CPU under parallel query load.  
+**Primary starting evidence:** Inspect plans, DOP, CX waits and throughput.  
+**Applies to:** `ALL` · **Reader-demand estimate:** `H`
+
+1. **Confirm and scope.** Confirm the reported behavior (“High CPU under parallel query load”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Inspect expensive parallel plans, per-query DOP, CPU/elapsed ratio, CX waits and thread usage.
+3. **Isolate root cause.** Test query-level DOP changes and plan rewrites under concurrent workloads; distinguish useful parallelism from coordination cost.
+4. **Mitigate safely.** Throttle one offending report or reduce its parallelism with an approved query-scoped control if clearly beneficial. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Fix expensive operators, and tune MAXDOP/cost threshold only after capacity and workload-wide testing. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Measure total throughput, p95 latency, runnable queues and CPU with the same concurrency. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+<a id="case-016"></a>
+### Case 016 — Scalar Functions Make a Query CPU Bound
+
+**Observed symptom:** Slow row-by-row function calls.  
+**Primary starting evidence:** Examine actual plan and UDF inlining eligibility.  
+**Applies to:** `ALL` · **Reader-demand estimate:** `H`
+
+1. **Confirm and scope.** Confirm the reported behavior (“Slow row-by-row function calls”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Identify scalar UDF operators/calls and inspect whether the function is eligible for inlining in the current version.
+3. **Isolate root cause.** Compare plan shape and CPU with function logic expressed as set-based joins/apply or inline TVFs in test.
+4. **Mitigate safely.** Reduce the call frequency or scope of the affected report temporarily. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Rewrite row-by-row scalar logic into set-based expressions, preserving null and error semantics. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Confirm matching results and improved CPU, reads and p95 runtime under realistic row counts. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+<a id="case-017"></a>
+### Case 017 — Statistics Maintenance Triggers New CPU Regressions
+
+**Observed symptom:** CPU rises after statistics update.  
+**Primary starting evidence:** Compare estimated rows and Query Store plans.  
+**Applies to:** `ALL` · **Reader-demand estimate:** `H`
+
+1. **Confirm and scope.** Confirm the reported behavior (“CPU rises after statistics update”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Locate statistics update jobs and compare Query Store plans, estimates and row distributions before/after maintenance.
+3. **Isolate root cause.** Check whether sampled statistics changed plan shape for skewed columns; test targeted fullscan only where justified.
+4. **Mitigate safely.** Temporarily force a proven earlier plan when safe and time-boxed. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Adjust statistics objects, sampling, incremental maintenance or plan strategy based on distribution and workload. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Validate multiple parameter shapes and post-maintenance execution stability in a replay test. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+<a id="case-018"></a>
+### Case 018 — Frequent Recompiles Saturate CPU
+
+**Observed symptom:** High compile CPU and low throughput.  
+**Primary starting evidence:** Capture recompilation reasons and schema changes.  
+**Applies to:** `ALL` · **Reader-demand estimate:** `H`
+
+1. **Confirm and scope.** Confirm the reported behavior (“High compile CPU and low throughput”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Collect compilation and recompilation counters, recompile reasons and schema-change events.
+3. **Isolate root cause.** Identify OPTION(RECOMPILE), temp-table schema churn, volatile stats or repeated metadata invalidation.
+4. **Mitigate safely.** Throttle the worst compile-heavy call path if the incident is active. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Correct avoidable recompilation triggers and stabilize statement form; retain recompilation where it is measurably beneficial. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Confirm reduced compilations per second and CPU without introducing bad reusable plans. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+<a id="case-019"></a>
+### Case 019 — High Concurrency Causes Spinlock Contention
+
+**Observed symptom:** CPU pressure without clear top query.  
+**Primary starting evidence:** Investigate spinlock stats and scheduler symptoms.  
+**Applies to:** `SQL,VM,MI` · **Reader-demand estimate:** `E`
+
+1. **Confirm and scope.** Confirm the reported behavior (“CPU pressure without clear top query”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Capture short-interval CPU, scheduler health and supported spinlock statistics without resetting counters.
+3. **Isolate root cause.** Identify a specific spinlock class and correlate with concurrent operations, builds and known vendor guidance.
+4. **Mitigate safely.** Limit the confirmed high-concurrency operation while preserving service where feasible. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Apply a supported patch/design correction for the proven contention class; avoid undocumented trace flags. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Compare contention rates and throughput under load; escalate with diagnostic package if unresolved. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+<a id="case-020"></a>
+### Case 020 — Virtual Machine CPU Contention Slows SQL Server
+
+**Observed symptom:** High host or guest scheduling delay.  
+**Primary starting evidence:** Compare SQL CPU, guest and hypervisor metrics.  
+**Applies to:** `VM,HYB` · **Reader-demand estimate:** `H`
+
+1. **Confirm and scope.** Confirm the reported behavior (“High host or guest scheduling delay”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Check guest vCPU utilization, VM size, Azure Monitor CPU metrics and host contention indicators where exposed.
+3. **Isolate root cause.** Compare SQL runnable tasks with guest scheduling and VM-level limits; distinguish SQL CPU saturation from host contention.
+4. **Mitigate safely.** Scale to a suitable VM size during an approved window if evidence supports an infrastructure limit. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Right-size vCPUs, adjust workload placement and optimize costly SQL statements. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Confirm reduced scheduling delay, stable CPU headroom and unchanged service costs within target. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+## Part III — Execution Plans, Indexes and Statistics
+
+<a id="case-021"></a>
+### Case 021 — A Query Scans Millions of Rows Instead of Seeking
+
+**Observed symptom:** Unexpected large scan.  
+**Primary starting evidence:** Actual plan, seek predicates and row estimates.  
+**Applies to:** `ALL` · **Reader-demand estimate:** `VH`
+
+1. **Confirm and scope.** Confirm the reported behavior (“Unexpected large scan”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Capture actual plan with actual rows, scans, seek predicates and residual predicate costs.
+3. **Isolate root cause.** Determine whether a scan is actually cheaper for large result sets and whether the filter is SARGable.
+4. **Mitigate safely.** Temporarily constrain nonessential scans during peak load. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Rewrite predicates and add/select an appropriate index after validating row selectivity and write impact. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Check logical reads, CPU and consistency for both selective and broad filter values. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+<a id="case-022"></a>
+### Case 022 — Key Lookups Dominate an Execution Plan
+
+**Observed symptom:** Thousands of repeated lookups.  
+**Primary starting evidence:** Actual plan, lookup count and read totals.  
+**Applies to:** `ALL` · **Reader-demand estimate:** `VH`
+
+1. **Confirm and scope.** Confirm the reported behavior (“Thousands of repeated lookups”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Read actual plan lookup count, row estimates, bookmark lookup cost and projected columns.
+3. **Isolate root cause.** Compare query shape with INCLUDE-column coverage and test index width/write costs.
+4. **Mitigate safely.** Limit repeated polling or projected columns while the hot query is repaired. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Create a selective covering index or rewrite to obtain fewer rows before lookup. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Verify total reads and latency improve without excessive write latency or storage increase. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+<a id="case-023"></a>
+### Case 023 — Implicit Conversion Prevents Index Usage
+
+**Observed symptom:** Plan warning and slow predicate.  
+**Primary starting evidence:** Check data types and CONVERT_IMPLICIT warning.  
+**Applies to:** `ALL` · **Reader-demand estimate:** `VH`
+
+1. **Confirm and scope.** Confirm the reported behavior (“Plan warning and slow predicate”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Find CONVERT_IMPLICIT warnings, actual parameter metadata and column data types.
+3. **Isolate root cause.** Test both comparison directions to identify conversion of an indexed column rather than the parameter.
+4. **Mitigate safely.** Fix incorrect application parameter typing in the smallest affected service path first. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Align application/SQL types and collations; use explicit conversions on parameters, not indexed columns. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Confirm index seek eligibility, unchanged comparison semantics and reduced logical reads. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+<a id="case-024"></a>
+### Case 024 — Outdated Statistics Produce Bad Row Estimates
+
+**Observed symptom:** Estimated rows differ greatly.  
+**Primary starting evidence:** Inspect statistics freshness and distributions.  
+**Applies to:** `ALL` · **Reader-demand estimate:** `VH`
+
+1. **Confirm and scope.** Confirm the reported behavior (“Estimated rows differ greatly”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Check actual-vs-estimated cardinality and statistics last update, sample percentage and histogram steps.
+3. **Isolate root cause.** Determine whether skew, ascending keys or stale modifications are the true estimate problem.
+4. **Mitigate safely.** Update specific statistics with an appropriate sample in a controlled window if evidence warrants. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Refine statistics design or query shape and schedule maintenance tuned to data volatility. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Verify estimates, plan selection and parameter-specific performance after the update. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+<a id="case-025"></a>
+### Case 025 — Parameter-Sensitive Plans Cause Unstable Runtime
+
+**Observed symptom:** Procedure alternates fast and slow.  
+**Primary starting evidence:** Compare parameter values, variants and plans.  
+**Applies to:** `ALL` · **Reader-demand estimate:** `VH`
+
+1. **Confirm and scope.** Confirm the reported behavior (“Procedure alternates fast and slow”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Capture executions for small and large parameter values, plan variants and runtime distributions.
+3. **Isolate root cause.** Identify plan sensitivity versus blocking or data growth; check PSP eligibility under version and compat level.
+4. **Mitigate safely.** Use a targeted Query Store hint/known-good plan only if it works for all impacted parameter classes. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Enable or tune supported PSP behavior, rewrite query, or separate materially different access patterns. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Run parameter matrix tests and validate both tail latency and plan stability. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+<a id="case-026"></a>
+### Case 026 — Cardinality Estimation Gets a Skewed Join Wrong
+
+**Observed symptom:** Wrong join and underestimated rows.  
+**Primary starting evidence:** Compare actual versus estimated rows.  
+**Applies to:** `ALL` · **Reader-demand estimate:** `H`
+
+1. **Confirm and scope.** Confirm the reported behavior (“Wrong join and underestimated rows”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Compare estimated/actual rows at the problem join and examine skew and multi-column correlations.
+3. **Isolate root cause.** Test updated multi-column statistics, key order or alternative join strategies in a test copy.
+4. **Mitigate safely.** Apply a short-lived query-specific plan mitigation if an existing safe plan is available. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Refactor filters/joins or improve statistics to address the proven cardinality mistake. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Verify cost for small and large data distributions and ensure join output correctness. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+<a id="case-027"></a>
+### Case 027 — A Missing Covering Index Causes Excessive Reads
+
+**Observed symptom:** Read-heavy frequent query.  
+**Primary starting evidence:** Inspect reads, seeks, lookups and index inventory.  
+**Applies to:** `ALL` · **Reader-demand estimate:** `VH`
+
+1. **Confirm and scope.** Confirm the reported behavior (“Read-heavy frequent query”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Rank frequency and logical reads, inspect lookup operators and current index overlap.
+3. **Isolate root cause.** Test a single narrow INCLUDE-index candidate versus query rewrite and compare write impact.
+4. **Mitigate safely.** Reduce unnecessary projected columns and query frequency as an immediate workaround. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Deploy only the tested index with documented storage and maintenance cost. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Confirm improved read latency plus acceptable insert/update throughput and index size. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+<a id="case-028"></a>
+### Case 028 — Too Many Indexes Make Inserts and Updates Slow
+
+**Observed symptom:** Write latency climbs after adding indexes.  
+**Primary starting evidence:** Inspect write workload and index usage.  
+**Applies to:** `ALL` · **Reader-demand estimate:** `H`
+
+1. **Confirm and scope.** Confirm the reported behavior (“Write latency climbs after adding indexes”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Measure write latency, index count, index usage and transaction log volume before/after new index additions.
+3. **Isolate root cause.** Find overlapping indexes and confirm whether each is needed by rare critical reads or constraints.
+4. **Mitigate safely.** Stop automatic creation of additional indexes while validating workload evidence. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Consolidate redundant nonunique indexes through reviewed changes; never remove constraint-backed indexes casually. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Monitor INSERT/UPDATE p95, log bytes and query regressions after each drop. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+<a id="case-029"></a>
+### Case 029 — The Optimizer Refuses to Use a Filtered Index
+
+**Observed symptom:** Filtered index remains unused.  
+**Primary starting evidence:** Compare filter definition and parameter semantics.  
+**Applies to:** `ALL` · **Reader-demand estimate:** `H`
+
+1. **Confirm and scope.** Confirm the reported behavior (“Filtered index remains unused”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Inspect filtered index predicate, actual query predicate, ANSI settings and parameterization semantics.
+3. **Isolate root cause.** Reproduce with known literals and typed parameters to find why the optimizer cannot prove filter eligibility.
+4. **Mitigate safely.** Avoid forcing the filtered index unless test cases demonstrate correct coverage and stable plans. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Adjust query predicate/index filter and statistics; consider a general-purpose index for unstable parameter ranges. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Check plan use, result correctness for rows inside/outside filter and performance across parameter values. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+<a id="case-030"></a>
+### Case 030 — Columnstore Analytics Runs Slower Than Expected
+
+**Observed symptom:** Analytical scan or aggregate lag.  
+**Primary starting evidence:** Inspect rowgroup health and batch-mode plans.  
+**Applies to:** `SQL,VM,DB,MI` · **Reader-demand estimate:** `H`
+
+1. **Confirm and scope.** Confirm the reported behavior (“Analytical scan or aggregate lag”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Inspect actual plans for batch mode, columnstore rowgroup sizes, deleted row percentage and segment elimination.
+3. **Isolate root cause.** Check whether small batches, many delta rowgroups or selective OLTP-like access defeat columnstore advantages.
+4. **Mitigate safely.** Reschedule massive loads or queries that compete during peak OLTP activity. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Optimize loading/rowgroup maintenance and query design; test rowstore alternatives for highly selective operations. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Benchmark aggregate throughput, CPU and load cost across realistic columnstore volumes. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+## Part IV — Blocking, Deadlocks and Concurrency
+
+<a id="case-031"></a>
+### Case 031 — A Blocking Chain Freezes an Entire Application
+
+**Observed symptom:** Many sessions wait on one blocker.  
+**Primary starting evidence:** Find head blocker and open transaction.  
+**Applies to:** `ALL` · **Reader-demand estimate:** `VH`
+
+1. **Confirm and scope.** Confirm the reported behavior (“Many sessions wait on one blocker”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Find head blocker from blocking_session_id chains and correlate with its open transaction and SQL text.
+3. **Isolate root cause.** Trace the head blocker's application workflow, lock duration, isolation level and missing access path.
+4. **Mitigate safely.** Coordinate application-level commit/rollback; terminate only with owner approval and rollback-impact assessment. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Shorten transactions, improve lookup indexes and move noncritical work outside locks. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Measure blocking duration, deadlocks, transaction rate and application p95 under concurrency. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+<a id="case-032"></a>
+### Case 032 — Deadlock Victim Error 1205 Interrupts Transactions
+
+**Observed symptom:** Intermittent transaction failures.  
+**Primary starting evidence:** Collect deadlock graph via Extended Events.  
+**Applies to:** `ALL` · **Reader-demand estimate:** `VH`
+
+1. **Confirm and scope.** Confirm the reported behavior (“Intermittent transaction failures”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Capture xml_deadlock_report from system_health where available or a configured Extended Events session.
+3. **Isolate root cause.** Read victim/process/resource edges; find statement order, isolation and index access mismatch.
+4. **Mitigate safely.** Retry known transient deadlock victims with bounded backoff and idempotency safeguards. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Standardize table access order, shorten transactions and add appropriate selective indexes. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Verify deadlock count drops across a concurrency stress test, not just a single run. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+> **Safety:** Do not terminate a session or roll back a business transaction without understanding open work, impact, and recovery time.
+
+<a id="case-033"></a>
+### Case 033 — An Idle Session Holds Locks for Minutes
+
+**Observed symptom:** Blocking with sleeping blocker.  
+**Primary starting evidence:** Check open transaction and client connection.  
+**Applies to:** `ALL` · **Reader-demand estimate:** `VH`
+
+1. **Confirm and scope.** Confirm the reported behavior (“Blocking with sleeping blocker”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Join sleeping sessions to transaction DMVs and check open_transaction_count and held locks.
+3. **Isolate root cause.** Identify owning service and transaction start; ensure the connection is not part of a legitimate long transaction.
+4. **Mitigate safely.** Contact application owner to close transaction; consider KILL only when approved and rollback cost is understood. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Use explicit try/catch rollback and transaction scope boundaries in application code. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Ensure no old sleeping transaction persists and blocking duration stays below threshold. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+> **Safety:** Do not terminate a session or roll back a business transaction without understanding open work, impact, and recovery time.
+
+<a id="case-034"></a>
+### Case 034 — Lock Escalation Causes Sudden Blocking
+
+**Observed symptom:** Broad blocking during batch updates.  
+**Primary starting evidence:** Inspect lock escalation events and batch size.  
+**Applies to:** `ALL` · **Reader-demand estimate:** `H`
+
+1. **Confirm and scope.** Confirm the reported behavior (“Broad blocking during batch updates”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Capture lock escalation events, affected table, row counts and update/delete batch size.
+3. **Isolate root cause.** Test whether a large scan creates thousands of locks and whether an index would localize writes.
+4. **Mitigate safely.** Split an authorized bulk operation into smaller committed chunks if business semantics permit. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Optimize filtering/access path and batch design; avoid globally disabling escalation as first response. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Measure lock counts, blocking duration, log volume and batch completion time. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+> **Safety:** Do not terminate a session or roll back a business transaction without understanding open work, impact, and recovery time.
+
+<a id="case-035"></a>
+### Case 035 — Readers Block Writers or Writers Block Readers
+
+**Observed symptom:** Reports and updates interfere.  
+**Primary starting evidence:** Check isolation, RCSI and lock waits.  
+**Applies to:** `ALL` · **Reader-demand estimate:** `VH`
+
+1. **Confirm and scope.** Confirm the reported behavior (“Reports and updates interfere”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Measure shared/exclusive lock waits and check READ_COMMITTED_SNAPSHOT and transaction isolation settings.
+3. **Isolate root cause.** Establish whether row versioning fits the application's consistency requirements and tempdb/version-store capacity.
+4. **Mitigate safely.** Schedule report queries away from critical writes if that is the least disruptive containment. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Consider RCSI after compatibility review, or shorten writer transactions and narrow read scans. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Test data-consistency semantics, version storage and read/write p95 under stress. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+<a id="case-036"></a>
+### Case 036 — Serializable Transactions Create a Hotspot
+
+**Observed symptom:** Throughput falls under SERIALIZABLE.  
+**Primary starting evidence:** Inspect key-range locks and plan access paths.  
+**Applies to:** `ALL` · **Reader-demand estimate:** `H`
+
+1. **Confirm and scope.** Confirm the reported behavior (“Throughput falls under SERIALIZABLE”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Collect key-range locks, transaction boundaries, chosen access paths and isolation levels.
+3. **Isolate root cause.** Verify which invariant requires SERIALIZABLE and whether a unique index can narrow the protected range.
+4. **Mitigate safely.** Reduce scope/duration of serializable work after business sign-off. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Use the least restrictive correct isolation or redesign critical section with appropriate constraints. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Validate race-condition correctness and throughput with overlapping requests. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+<a id="case-037"></a>
+### Case 037 — Last-Page Insert Contention Slows High-Volume Inserts
+
+**Observed symptom:** PAGELATCH_EX under insert load.  
+**Primary starting evidence:** Inspect latch resource and clustered key pattern.  
+**Applies to:** `ALL` · **Reader-demand estimate:** `H`
+
+1. **Confirm and scope.** Confirm the reported behavior (“PAGELATCH_EX under insert load”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Confirm PAGELATCH_EX on an allocation or last-page insert hotspot rather than storage PAGEIOLATCH.
+3. **Isolate root cause.** Examine sequential clustered keys, insert distribution and latch resource pages.
+4. **Mitigate safely.** Smooth noncritical insert spikes or use batching while investigating. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Test OPTIMIZE_FOR_SEQUENTIAL_KEY where supported, adjust key design or partition workload hot spots. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Compare latch wait time, inserts/sec and index fragmentation under expected load. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+<a id="case-038"></a>
+### Case 038 — Application Timeouts Leave Transactions Open
+
+**Observed symptom:** Timeout followed by blocking storm.  
+**Primary starting evidence:** Correlate cancellations and transaction state.  
+**Applies to:** `ALL` · **Reader-demand estimate:** `VH`
+
+1. **Confirm and scope.** Confirm the reported behavior (“Timeout followed by blocking storm”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Correlate command timeouts/attention events with open transactions, pool reuse and blocked sessions.
+3. **Isolate root cause.** Reproduce an exception pathway and check whether the client leaves a transaction uncommitted.
+4. **Mitigate safely.** Recycle only offending application connections under incident direction, avoiding broad service restarts. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Implement robust finally/catch rollback, cancellation handling and connection lifetime discipline. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Inject timeouts in staging and assert all transactions clean up without lingering blockers. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+> **Safety:** Do not terminate a session or roll back a business transaction without understanding open work, impact, and recovery time.
+
+<a id="case-039"></a>
+### Case 039 — Snapshot Isolation Causes Version Store Pressure
+
+**Observed symptom:** Version storage grows during long reads.  
+**Primary starting evidence:** Inspect active snapshot transactions and version usage.  
+**Applies to:** `ALL` · **Reader-demand estimate:** `H`
+
+1. **Confirm and scope.** Confirm the reported behavior (“Version storage grows during long reads”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Measure version-store usage and oldest active snapshot transactions on the relevant platform.
+3. **Isolate root cause.** Find report/transaction that prevents version cleanup; inspect snapshot isolation workload.
+4. **Mitigate safely.** Cancel or close the confirmed runaway long snapshot after approval. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Shorten readers, implement pagination, capacity planning and long-running transaction alerts. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Verify version store trends, tempdb/persistent version-store pressure and query behavior. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+<a id="case-040"></a>
+### Case 040 — Hot-Row Updates Still Serialize Under Optimized Locking
+
+**Observed symptom:** Many sessions contend on the same logical row.  
+**Primary starting evidence:** Identify hot keys, transaction IDs and blocking graph.  
+**Applies to:** `SQL25,DB,MI` · **Reader-demand estimate:** `E`
+
+1. **Confirm and scope.** Confirm the reported behavior (“Many sessions contend on the same logical row”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Inspect transaction-ID locks, row keys and long-lived write transactions; confirm optimized locking platform state.
+3. **Isolate root cause.** Reproduce contention on a single business key and separate logical serialization from classic lock overhead.
+4. **Mitigate safely.** Rate-limit or queue updates to the hot entity where application behavior permits. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Shard logical counters/queues or redesign hot-key update flow; optimized locking cannot remove true same-row conflicts. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Measure write throughput, blocking and functional consistency under identical key contention. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+## Part V — Memory, Spills and tempdb
+
+<a id="case-041"></a>
+### Case 041 — RESOURCE_SEMAPHORE Waits Make Queries Stall
+
+**Observed symptom:** Queries await memory grants.  
+**Primary starting evidence:** Inspect sys.dm_exec_query_memory_grants and plans.  
+**Applies to:** `ALL` · **Reader-demand estimate:** `VH`
+
+1. **Confirm and scope.** Confirm the reported behavior (“Queries await memory grants”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Check waiting queries in sys.dm_exec_query_memory_grants and RESOURCE_SEMAPHORE wait distribution.
+3. **Isolate root cause.** Identify huge requested grants, wrong row estimates, concurrency and whether memory is genuinely scarce.
+4. **Mitigate safely.** Pause or throttle the proven over-granting report under incident control. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Correct estimates, split oversized operations or adjust memory grants with measured query-scoped options. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Verify grant queue length, spill rates, workload throughput and p95 latency without starving other sessions. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+<a id="case-042"></a>
+### Case 042 — Sort Spills Flood tempdb
+
+**Observed symptom:** Large sort operations spill to disk.  
+**Primary starting evidence:** Actual plan spill warnings and tempdb writes.  
+**Applies to:** `ALL` · **Reader-demand estimate:** `H`
+
+1. **Confirm and scope.** Confirm the reported behavior (“Large sort operations spill to disk”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Inspect actual execution plan sort warnings, input rows, grants and tempdb write volume.
+3. **Isolate root cause.** Determine whether sort is avoidable with a supporting ordered index or caused by underestimated cardinality.
+4. **Mitigate safely.** Limit size or concurrency of the worst sorting report until fixed. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Use suitable index order, remove unnecessary ORDER BY/DISTINCT or repair estimates and grant behavior. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Confirm no significant sort spills, acceptable memory grants and stable query elapsed time. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+<a id="case-043"></a>
+### Case 043 — Hash Join Spills Cause Sudden Slowdowns
+
+**Observed symptom:** Hash warning and heavy tempdb reads.  
+**Primary starting evidence:** Check actual plan spill details and estimates.  
+**Applies to:** `ALL` · **Reader-demand estimate:** `H`
+
+1. **Confirm and scope.** Confirm the reported behavior (“Hash warning and heavy tempdb reads”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Capture actual hash join spill levels/bytes, estimated vs actual rows and memory grants.
+3. **Isolate root cause.** Check join keys, duplicate inflation, parameter skew and inaccurate statistics.
+4. **Mitigate safely.** Throttle affected batch or temporarily select a known safe plan only after testing. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Repair filtering/statistics, index join inputs or rewrite the join to reduce build-side memory demand. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Compare spill bytes, logical/physical reads, CPU and output row accuracy. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+<a id="case-044"></a>
+### Case 044 — The Operating System Pressures SQL Server Memory
+
+**Observed symptom:** Paging and unstable buffer cache.  
+**Primary starting evidence:** Compare SQL memory and OS available memory.  
+**Applies to:** `SQL,VM` · **Reader-demand estimate:** `VH`
+
+1. **Confirm and scope.** Confirm the reported behavior (“Paging and unstable buffer cache”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Compare OS available memory, paging, SQL max server memory, locked pages and non-SQL process consumption.
+3. **Isolate root cause.** Determine whether SQL or external applications/VM sizing create the pressure; inspect cache churn.
+4. **Mitigate safely.** Stop a verified nonessential memory consumer or rebalance approved VM resources. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Set max server memory to leave room for OS/other services; add RAM only when justified. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Observe OS free memory, paging, buffer behavior, throughput and stability across peak load. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+<a id="case-045"></a>
+### Case 045 — Plan Cache Bloat Wastes SQL Server Memory
+
+**Observed symptom:** Excess single-use cached plans.  
+**Primary starting evidence:** Inspect cache store consumption and query patterns.  
+**Applies to:** `SQL,VM,MI` · **Reader-demand estimate:** `H`
+
+1. **Confirm and scope.** Confirm the reported behavior (“Excess single-use cached plans”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Measure cached plan memory and one-use plan distribution; correlate with query generator behavior.
+3. **Isolate root cause.** Check whether memory usage actually displaces useful plans or triggers compilation pressure.
+4. **Mitigate safely.** Reduce ad hoc workload frequency and stop problematic query generators where feasible. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Parameterize templates and review caching policy where supported; keep query semantics stable. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Confirm plan-cache composition, compile CPU and cache-related waits improve over days. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+<a id="case-046"></a>
+### Case 046 — One Query Requests an Enormous Memory Grant
+
+**Observed symptom:** Other queries are starved.  
+**Primary starting evidence:** Compare requested, granted and used memory.  
+**Applies to:** `ALL` · **Reader-demand estimate:** `VH`
+
+1. **Confirm and scope.** Confirm the reported behavior (“Other queries are starved”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Capture requested/granted/used memory for the top consumer and the actual plan's grant details.
+3. **Isolate root cause.** Find bad estimates, wide sort/hash operators or plan sensitivity causing the request.
+4. **Mitigate safely.** Limit concurrency for the specific analytic request if it blocks more important work. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Rewrite large sorts/joins, improve statistics or apply supported per-query grant constraints after load tests. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Compare memory-grant efficiency, queue times, spills and throughput across parameter extremes. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+<a id="case-047"></a>
+### Case 047 — Memory Grant Feedback Does Not Stabilize Performance
+
+**Observed symptom:** Grant sizes oscillate across executions.  
+**Primary starting evidence:** Inspect plan feedback state and runtime variation.  
+**Applies to:** `SQL,VM,DB,MI` · **Reader-demand estimate:** `E`
+
+1. **Confirm and scope.** Confirm the reported behavior (“Grant sizes oscillate across executions”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Collect consecutive executions with actual plan grant feedback state, granted vs max used memory and parameter values.
+3. **Isolate root cause.** Identify fluctuating cardinalities, Query Store READ_WRITE status and percentile/persistence eligibility.
+4. **Mitigate safely.** Reduce high-impact variant concurrency or separate highly different parameter classes temporarily. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Correct parameter sensitivity/query shape; only disable feedback for a proven bad query after controlled A/B testing. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Measure grant distribution and spill/RESOURCE_SEMAPHORE balance across sustained repeated executions. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+<a id="case-048"></a>
+### Case 048 — tempdb Allocation Latches Limit Throughput
+
+**Observed symptom:** PAGELATCH waits on tempdb pages.  
+**Primary starting evidence:** Correlate tempdb page patterns and file layout.  
+**Applies to:** `SQL,VM,MI` · **Reader-demand estimate:** `VH`
+
+1. **Confirm and scope.** Confirm the reported behavior (“PAGELATCH waits on tempdb pages”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Identify PAGELATCH_UP/PAGELATCH_EX waits on tempdb allocation pages and measure file layout.
+3. **Isolate root cause.** Distinguish allocation latch contention from slow tempdb disk reads or metadata waits.
+4. **Mitigate safely.** Reduce temp-object creation frequency in noncritical batches while fixing. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Use appropriately sized equally configured tempdb files per current guidance and tune temp-table workloads. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Compare latch waits, throughput and tempdb file growth during matched concurrency tests. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+<a id="case-049"></a>
+### Case 049 — tempdb Log Growth Interrupts Batch Processing
+
+**Observed symptom:** Autogrowth and slow temporary writes.  
+**Primary starting evidence:** Inspect tempdb log activity and space usage.  
+**Applies to:** `SQL,VM,MI` · **Reader-demand estimate:** `H`
+
+1. **Confirm and scope.** Confirm the reported behavior (“Autogrowth and slow temporary writes”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Check tempdb log utilization, log growth events, long-running tempdb transactions and version-store contributions.
+3. **Isolate root cause.** Identify a single large sort/hash, index operation or long transaction generating log demand.
+4. **Mitigate safely.** Throttle or reschedule the confirmed tempdb-heavy job and ensure sufficient free space. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Pre-size tempdb log, reduce repeated spills/temporary writes and fix transaction boundaries. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Verify tempdb log growth stops recurring and log write stalls remain within measured target. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+<a id="case-050"></a>
+### Case 050 — tempdb Metadata Contention Slows Temporary Table Workloads
+
+**Observed symptom:** Many sessions create and drop temp objects.  
+**Primary starting evidence:** Inspect metadata latch waits and temp-object churn.  
+**Applies to:** `SQL,VM,MI` · **Reader-demand estimate:** `H`
+
+1. **Confirm and scope.** Confirm the reported behavior (“Many sessions create and drop temp objects”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Capture tempdb metadata latch waits and high-frequency CREATE/DROP temporary object activity.
+3. **Isolate root cause.** Check memory-optimized tempdb metadata feature compatibility and whether workload churn is the cause.
+4. **Mitigate safely.** Reduce temporary object churn from highest-frequency requests if possible. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Reuse temp tables where appropriate, reduce metadata operations and evaluate supported memory-optimized tempdb metadata settings. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Validate reduced latch contention and no incompatibility under concurrency stress tests. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+## Part VI — Storage, Log Files and I/O Bottlenecks
+
+<a id="case-051"></a>
+### Case 051 — PAGEIOLATCH Waits Indicate Slow Reads
+
+**Observed symptom:** Large physical-read wait time.  
+**Primary starting evidence:** Measure file latency and query read patterns.  
+**Applies to:** `ALL` · **Reader-demand estimate:** `VH`
+
+1. **Confirm and scope.** Confirm the reported behavior (“Large physical-read wait time”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Compare PAGEIOLATCH wait deltas, physical read latency, buffer cache and storage metrics.
+3. **Isolate root cause.** Find which files and queries generate reads; distinguish cold-cache I/O from saturated disks.
+4. **Mitigate safely.** Temporarily reduce large read-heavy jobs if competing with critical traffic. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Tune scans and cache fit or upgrade the measured storage limitation; avoid treating all PAGEIOLATCH waits as disk faults. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Measure file read latency, physical reads, p95 query response and throughput after change. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+<a id="case-052"></a>
+### Case 052 — WRITELOG Waits Delay Every Commit
+
+**Observed symptom:** Transaction commits are slow.  
+**Primary starting evidence:** Correlate log-write latency and write rate.  
+**Applies to:** `ALL` · **Reader-demand estimate:** `VH`
+
+1. **Confirm and scope.** Confirm the reported behavior (“Transaction commits are slow”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Record WRITELOG wait rate, transaction log disk latency, commits/sec and log bytes flushed.
+3. **Isolate root cause.** Separate slow log media from too many tiny commits, HA synchronous commit and log throttling.
+4. **Mitigate safely.** Throttle bulk writes or batch commits where transaction semantics allow. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Move log to suitable low-latency storage/VM tier or optimize commit frequency and transaction size. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Confirm commit latency, log flush times and log throughput improve with durability intact. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+<a id="case-053"></a>
+### Case 053 — Large Transactions Saturate Log Throughput
+
+**Observed symptom:** Batch loads slow and log grows.  
+**Primary starting evidence:** Inspect log generation, waits and transaction size.  
+**Applies to:** `ALL` · **Reader-demand estimate:** `H`
+
+1. **Confirm and scope.** Confirm the reported behavior (“Batch loads slow and log grows”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Capture log generation rate, transaction duration, waits and active VLF/log-size usage.
+3. **Isolate root cause.** Identify whether a single bulk transaction or sustained application throughput saturates the log path.
+4. **Mitigate safely.** Break approved loads into committed batches or pause competing writes. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Optimize bulk-load design, log storage and recovery strategy within durability requirements. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Verify transaction time, log write percent/latency, recovery behavior and no new blocking. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+<a id="case-054"></a>
+### Case 054 — IO_COMPLETION Waits Persist During Data Operations
+
+**Observed symptom:** I/O-dependent operations lag.  
+**Primary starting evidence:** Inspect file I/O and storage-level metrics.  
+**Applies to:** `SQL,VM,MI` · **Reader-demand estimate:** `H`
+
+1. **Confirm and scope.** Confirm the reported behavior (“I/O-dependent operations lag”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Inspect IO_COMPLETION wait samples along with file I/O stats and maintenance job timing.
+3. **Isolate root cause.** Map completion waits to reads/writes, file create/grow operations, backup or other storage actions.
+4. **Mitigate safely.** Postpone noncritical I/O-intensive maintenance after checking business impact. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Resolve slow file/storage path, I/O contention or excessive data movement based on correlation. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Recheck waits, file latency and concurrent request latency at the same activity level. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+<a id="case-055"></a>
+### Case 055 — ASYNC_NETWORK_IO Waits Slow Result Delivery
+
+**Observed symptom:** SQL waits while app receives rows.  
+**Primary starting evidence:** Check fetch speed and response payload.  
+**Applies to:** `ALL` · **Reader-demand estimate:** `H`
+
+1. **Confirm and scope.** Confirm the reported behavior (“SQL waits while app receives rows”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Compare ASYNC_NETWORK_IO waits with client fetch time, row counts, packet size and application CPU.
+3. **Isolate root cause.** Confirm SQL is waiting for slow client consumption rather than a SQL engine/network hardware defect.
+4. **Mitigate safely.** Reduce result set size or pause bulk client exports during peak user load. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Stream/process rows efficiently, use targeted pagination and optimize application/network route. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Verify lower fetch duration, bytes returned and end-to-end p95 while SQL operator cost stays controlled. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+<a id="case-056"></a>
+### Case 056 — File Autogrowth Pauses Production Queries
+
+**Observed symptom:** Latency coincides with file growth.  
+**Primary starting evidence:** Correlate autogrowth events and disk capacity.  
+**Applies to:** `ALL` · **Reader-demand estimate:** `VH`
+
+1. **Confirm and scope.** Confirm the reported behavior (“Latency coincides with file growth”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Find database and log autogrowth events, free space, growth increment and storage latency.
+3. **Isolate root cause.** Match pause timestamps to file expansion and determine whether repeated tiny growth is the cause.
+4. **Mitigate safely.** Create approved free space by proactively growing files during a low-load window. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Pre-size data/log files, select sensible fixed growth increments and review capacity forecasting. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Confirm no growth events in regular peak windows and stable database response time. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+<a id="case-057"></a>
+### Case 057 — Too Many Virtual Log Files Slow Recovery
+
+**Observed symptom:** Database recovery or log operations delay.  
+**Primary starting evidence:** Inspect VLF count and log growth history.  
+**Applies to:** `SQL,VM,MI` · **Reader-demand estimate:** `H`
+
+1. **Confirm and scope.** Confirm the reported behavior (“Database recovery or log operations delay”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Inspect current log VLF count, log fragmentation pattern and recovery/backup history.
+3. **Isolate root cause.** Test if long restart/recovery is actually caused by VLF structure versus outstanding transactions.
+4. **Mitigate safely.** Avoid frequent tiny log growth and ensure backup/log space is adequate during incident. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Plan supported log resizing/growth remediation without repeatedly shrinking production files. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Record lower VLF count only if needed and verify recovery duration and backup behavior. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+<a id="case-058"></a>
+### Case 058 — Index Maintenance Competes with OLTP Work
+
+**Observed symptom:** Maintenance causes business-hour latency.  
+**Primary starting evidence:** Measure maintenance I/O, CPU and blocking.  
+**Applies to:** `ALL` · **Reader-demand estimate:** `H`
+
+1. **Confirm and scope.** Confirm the reported behavior (“Maintenance causes business-hour latency”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Correlate index maintenance windows with write volume, CPU, log generation, blocking and query latency.
+3. **Isolate root cause.** Check index fragmentation relevance, ONLINE/RESUMABLE capability and whether maintenance is justified at all.
+4. **Mitigate safely.** Stop or reschedule unnecessary rebuilds during the incident using approved controls. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Target maintenance to measured benefit, use appropriate index options and update stats selectively. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Compare maintenance duration, log volume, blocking and post-maintenance query stability. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+<a id="case-059"></a>
+### Case 059 — Backups Consume the I/O Bandwidth Needed by Queries
+
+**Observed symptom:** Queries slow during backup window.  
+**Primary starting evidence:** Correlate backup throughput and disk pressure.  
+**Applies to:** `SQL,VM,MI` · **Reader-demand estimate:** `H`
+
+1. **Confirm and scope.** Confirm the reported behavior (“Queries slow during backup window”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Overlay backup duration, throughput, file reads and concurrent SQL waits with business latency.
+3. **Isolate root cause.** Identify whether backup job saturates VM/network/storage path rather than SQL compute.
+4. **Mitigate safely.** Shift schedule or limit backup I/O rate using supported tooling if policy permits. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Use appropriate backup compression/striping/storage design and capacity planning. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Verify RPO/RTO and restore tests remain valid while foreground p95 latency improves. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+<a id="case-060"></a>
+### Case 060 — Frequent File Shrinks Trigger Repeat Performance Problems
+
+**Observed symptom:** High I/O after shrinking files.  
+**Primary starting evidence:** Track growth-shrink cycles and fragmentation.  
+**Applies to:** `ALL` · **Reader-demand estimate:** `H`
+
+1. **Confirm and scope.** Confirm the reported behavior (“High I/O after shrinking files”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Check shrink job history, auto-growth events, page movement and index fragmentation.
+3. **Isolate root cause.** Confirm alternating shrink/grow cycle is the actual latency contributor.
+4. **Mitigate safely.** Disable the nonessential recurring shrink job after approved change management. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Right-size data files and maintain reserve capacity; shrink only for exceptional, justified reclamation. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Confirm stable file size, low growth frequency and no recurring I/O spikes. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+## Part VII — Query Store, Extended Events and Wait Forensics
+
+<a id="case-061"></a>
+### Case 061 — Query Store Stops Capturing Important Evidence
+
+**Observed symptom:** No historical plans during incident.  
+**Primary starting evidence:** Inspect Query Store state, limits and retention.  
+**Applies to:** `ALL` · **Reader-demand estimate:** `H`
+
+1. **Confirm and scope.** Confirm the reported behavior (“No historical plans during incident”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Inspect sys.database_query_store_options for actual state, readonly_reason and max storage size.
+3. **Isolate root cause.** Check capture policy, cleanup pressure, internal limits and whether the database is READ_ONLY.
+4. **Mitigate safely.** Increase approved Query Store storage budget or adjust capture policy after confirming root cause. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Tune Query Store retention, intervals and stale-query cleanup to preserve useful diagnostic history. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Verify READ_WRITE state, new runtime intervals and manageable storage growth. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+<a id="case-062"></a>
+### Case 062 — A Forced Plan Becomes Worse as Data Changes
+
+**Observed symptom:** Forced plan no longer performs.  
+**Primary starting evidence:** Compare forced versus alternative plans and metrics.  
+**Applies to:** `ALL` · **Reader-demand estimate:** `H`
+
+1. **Confirm and scope.** Confirm the reported behavior (“Forced plan no longer performs”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Inspect forced-plan status, last force failure reason, runtime trends and data-shape changes.
+3. **Isolate root cause.** Compare forced versus newly compiled alternatives in a safe A/B test across parameter sets.
+4. **Mitigate safely.** If a forced plan is confirmed harmful, unforce that specific query plan under change control. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Repair source query/stats/index and set an accountable review/expiry for future plan forcing. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Track p95, CPU, reads and plan errors across workload distribution after unforcing. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+<a id="case-063"></a>
+### Case 063 — A Critical Query Is Missing from Query Store
+
+**Observed symptom:** Troublesome SQL has no history.  
+**Primary starting evidence:** Inspect capture policy and query eligibility.  
+**Applies to:** `ALL` · **Reader-demand estimate:** `H`
+
+1. **Confirm and scope.** Confirm the reported behavior (“Troublesome SQL has no history”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Check Query Store capture mode, execution frequency, query text variations and supported exclusions.
+3. **Isolate root cause.** Distinguish query not executed from query omitted by capture filters, eviction or native compiled behavior.
+4. **Mitigate safely.** Temporarily use appropriately filtered Extended Events if Query Store cannot capture the required statement. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Adjust supported capture settings and normalize excessive text variants without increasing overhead unboundedly. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Verify query_id appears with representative runtime intervals, plans and wait data. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+<a id="case-064"></a>
+### Case 064 — Query-Level Wait Patterns Change After a Release
+
+**Observed symptom:** Different waits after deployment.  
+**Primary starting evidence:** Compare Query Store wait categories by interval.  
+**Applies to:** `ALL` · **Reader-demand estimate:** `H`
+
+1. **Confirm and scope.** Confirm the reported behavior (“Different waits after deployment”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Compare Query Store wait categories by query_id, plan and time interval around the release.
+3. **Isolate root cause.** Check whether wait increase reflects per-execution delay or simply more executions; correlate resource saturation.
+4. **Mitigate safely.** Revert the affected code path or temporarily force a safe known plan if root cause is proven. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Eliminate root wait via lock/resource/query improvement rather than masking the wait label. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Measure per-execution waits, p95 latency and production rate at comparable traffic. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+<a id="case-065"></a>
+### Case 065 — Extended Events Collection Adds Too Much Overhead
+
+**Observed symptom:** Tracing worsens response times.  
+**Primary starting evidence:** Review event predicates, actions and targets.  
+**Applies to:** `SQL,VM,MI` · **Reader-demand estimate:** `H`
+
+1. **Confirm and scope.** Confirm the reported behavior (“Tracing worsens response times”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Inventory active XE sessions, event predicates, targets, file rollover and dropped-event stats.
+3. **Isolate root cause.** Check whether a broad high-volume event or synchronous action creates instrumentation overhead.
+4. **Mitigate safely.** Stop only the newly added unnecessary diagnostic session after preserving its evidence. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Add narrow filters, asynchronous event_file targets, bounded retention and right-sized capture windows. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Compare trace event rate, CPU/I/O and observability completeness before/after changes. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+<a id="case-066"></a>
+### Case 066 — Deadlock Graphs Are Missing During an Incident
+
+**Observed symptom:** Deadlocks occur without usable evidence.  
+**Primary starting evidence:** Check system_health and targeted XEvent session.  
+**Applies to:** `ALL` · **Reader-demand estimate:** `VH`
+
+1. **Confirm and scope.** Confirm the reported behavior (“Deadlocks occur without usable evidence”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Check system_health availability on SQL/MI and event_file retention; on Azure SQL DB inspect configured custom XE sessions.
+3. **Isolate root cause.** Reproduce representative deadlock in staging and verify the correct xml_deadlock_report target and permissions.
+4. **Mitigate safely.** Temporarily add a narrowly scoped deadlock event session if evidence is missing. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Maintain durable, low-overhead deadlock capture and monitor file rollover/retention appropriately per platform. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Confirm deadlock XML capture, victim identification and alert delivery without high event loss. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+<a id="case-067"></a>
+### Case 067 — Lifetime Wait Stats Point to the Wrong Bottleneck
+
+**Observed symptom:** Historical waits dominate current view.  
+**Primary starting evidence:** Compare deltas over incident windows.  
+**Applies to:** `SQL,VM,MI` · **Reader-demand estimate:** `H`
+
+1. **Confirm and scope.** Confirm the reported behavior (“Historical waits dominate current view”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Collect interval-based waits with timestamps and workload levels rather than relying on accumulated totals.
+3. **Isolate root cause.** Compare wait deltas to specific query waits and resource pressure; filter idle/background waits carefully.
+4. **Mitigate safely.** Avoid altering production configuration based only on top cumulative wait names. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Build a repeatable sampled wait-and-query baseline with incident time correlation. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Check sampled waits align with p95 latency and bottleneck removal after changes. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+<a id="case-068"></a>
+### Case 068 — CXPACKET and CXCONSUMER Are Misinterpreted
+
+**Observed symptom:** Parallel waits trigger knee-jerk DOP edits.  
+**Primary starting evidence:** Correlate parallel waits with query plans.  
+**Applies to:** `ALL` · **Reader-demand estimate:** `H`
+
+1. **Confirm and scope.** Confirm the reported behavior (“Parallel waits trigger knee-jerk DOP edits”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Inspect parallel query plans, DOP, CXPACKET/CXCONSUMER timing and runnable-task pressure.
+3. **Isolate root cause.** Decide whether parallelism is useful or a symptom of bad row estimates and excessive scans.
+4. **Mitigate safely.** Reduce DOP for one confirmed harmful query only after concurrency testing. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Fix high-read operations and tune parallelism policy with current version-specific guidance. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Verify throughput, CPU efficiency and response times, not merely disappearance of CX waits. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+<a id="case-069"></a>
+### Case 069 — SOS_SCHEDULER_YIELD Is Misdiagnosed as I/O
+
+**Observed symptom:** Runnable pressure with high CPU.  
+**Primary starting evidence:** Check scheduler queues and top CPU statements.  
+**Applies to:** `SQL,VM,MI` · **Reader-demand estimate:** `H`
+
+1. **Confirm and scope.** Confirm the reported behavior (“Runnable pressure with high CPU”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Capture runnable queues, active worker CPU, SOS_SCHEDULER_YIELD deltas and expensive plans.
+3. **Isolate root cause.** Check for CPU-bound loops/scans, host scheduler pressure or spinlock contention rather than I/O.
+4. **Mitigate safely.** Pause one excessive CPU-intensive job if it is impacting critical workload. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Remove CPU hot loops, optimize access paths and adjust capacity only on measured evidence. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Confirm lower CPU time per request, runnable queues and p95 latency. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+<a id="case-070"></a>
+### Case 070 — Resource Governor Limits an Otherwise Healthy Workload
+
+**Observed symptom:** Latency varies by workload group.  
+**Primary starting evidence:** Inspect classifier and resource pool stats.  
+**Applies to:** `SQL,VM,MI` · **Reader-demand estimate:** `E`
+
+1. **Confirm and scope.** Confirm the reported behavior (“Latency varies by workload group”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Inspect classifier functions, workload groups/pools and performance counters on supported products.
+3. **Isolate root cause.** Determine whether workload capping, concurrency queues or actual hardware saturation explains the slowdown.
+4. **Mitigate safely.** Temporarily adjust the affected workload assignment only with resource-governance approval. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Correct pool/priority policy and align CPU or memory caps to verified service objectives. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Verify protected workloads remain protected and the affected workload meets its SLO. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+## Part VIII — Always On, Hybrid Connectivity and Availability
+
+<a id="case-071"></a>
+### Case 071 — HADR_SYNC_COMMIT Slows User Transactions
+
+**Observed symptom:** Commit waits rise with synchronous AG.  
+**Primary starting evidence:** Measure replica log flush and network RTT.  
+**Applies to:** `SQL,VM,HYB` · **Reader-demand estimate:** `H`
+
+1. **Confirm and scope.** Confirm the reported behavior (“Commit waits rise with synchronous AG”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Correlate HADR_SYNC_COMMIT waits with primary log flush, secondary hardening and network latency.
+3. **Isolate root cause.** Check synchronous replica health, log transport and secondary disk bottlenecks during slow commits.
+4. **Mitigate safely.** Reduce optional synchronous-region exposure only through HA risk sign-off and approved failover planning. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Repair secondary log storage/network, topology placement or transaction log generation causes. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Validate commit latency, replica health, data protection objectives and synchronization state. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+> **HA/DR safety:** Protect agreed RPO/RTO, failover sequencing, and data-loss commitments when making replica, routing or sync-mode changes.
+
+<a id="case-072"></a>
+### Case 072 — Secondary Replica Redo Queue Keeps Growing
+
+**Observed symptom:** Read replica lags behind primary.  
+**Primary starting evidence:** Inspect redo queue, redo rate and secondary I/O.  
+**Applies to:** `SQL,VM,HYB` · **Reader-demand estimate:** `H`
+
+1. **Confirm and scope.** Confirm the reported behavior (“Read replica lags behind primary”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Measure redo_queue_size and redo_rate alongside secondary CPU, read workload and I/O.
+3. **Isolate root cause.** Identify long-running secondary queries, heavy log generation or slow redo disk.
+4. **Mitigate safely.** Throttle nonessential readable-secondary workloads or pause bulk primary writes if approved. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Increase secondary redo capacity, tune read routing and fix storage or query pressure. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Confirm redo queue drains sustainably and lag stays within monitoring thresholds. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+> **HA/DR safety:** Protect agreed RPO/RTO, failover sequencing, and data-loss commitments when making replica, routing or sync-mode changes.
+
+<a id="case-073"></a>
+### Case 073 — Availability Group Send Queue Creates Data Lag
+
+**Observed symptom:** Log send backlog grows.  
+**Primary starting evidence:** Measure send queue, network throughput and primary load.  
+**Applies to:** `SQL,VM,HYB` · **Reader-demand estimate:** `H`
+
+1. **Confirm and scope.** Confirm the reported behavior (“Log send backlog grows”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Check log_send_queue_size, send_rate, transport state and primary log generation volume.
+3. **Isolate root cause.** Determine if network bandwidth, disconnected endpoint or secondary hardening is the limiting link.
+4. **Mitigate safely.** Postpone high-log-volume batch jobs while investigating a transport bottleneck. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Resolve connectivity/network or replica constraints; adjust topology where approved. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Confirm send queue clears without weakening required RPO/RTO and AG remains healthy. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+> **HA/DR safety:** Protect agreed RPO/RTO, failover sequencing, and data-loss commitments when making replica, routing or sync-mode changes.
+
+<a id="case-074"></a>
+### Case 074 — Read-Only Routing Directs Queries to a Slow Replica
+
+**Observed symptom:** Report latency differs by replica.  
+**Primary starting evidence:** Verify routing and replica performance metrics.  
+**Applies to:** `SQL,VM,HYB` · **Reader-demand estimate:** `H`
+
+1. **Confirm and scope.** Confirm the reported behavior (“Report latency differs by replica”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Capture which replica serves reads, its Query Store/runtime metrics, redo load and query statistics.
+3. **Isolate root cause.** Compare plans, indexes, statistics, resource sizing and max connections between primary and secondary.
+4. **Mitigate safely.** Redirect critical reads to a healthy allowed replica or temporarily the primary if approved. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Right-size/tune readable secondaries, read-only routing lists and replica-specific query behavior. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Validate read p95, replica routing and primary-write impact under production-like load. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+> **HA/DR safety:** Protect agreed RPO/RTO, failover sequencing, and data-loss commitments when making replica, routing or sync-mode changes.
+
+<a id="case-075"></a>
+### Case 075 — Failover Causes Long Reconnection Times
+
+**Observed symptom:** App unavailable after failover.  
+**Primary starting evidence:** Check listener, client retries and DNS behavior.  
+**Applies to:** `SQL,VM,HYB` · **Reader-demand estimate:** `H`
+
+1. **Confirm and scope.** Confirm the reported behavior (“App unavailable after failover”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Time DNS/listener resolution, driver retries, TCP connect, authentication and recovery readiness during failover tests.
+3. **Isolate root cause.** Distinguish DNS/connection string misconfiguration from AG recovery delay and application retry policy.
+4. **Mitigate safely.** Restart only affected app connection pools after a planned failover if necessary. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Configure supported multi-subnet/failover-aware drivers, sensible retry backoff and listener settings. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Measure failover recovery time, user error rates and retry success across tested subnets. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+> **HA/DR safety:** Protect agreed RPO/RTO, failover sequencing, and data-loss commitments when making replica, routing or sync-mode changes.
+
+<a id="case-076"></a>
+### Case 076 — Synchronous Cross-Region Replicas Raise Commit Latency
+
+**Observed symptom:** Remote acknowledgments slow OLTP.  
+**Primary starting evidence:** Measure RTT and synchronization mode.  
+**Applies to:** `SQL,VM,HYB` · **Reader-demand estimate:** `H`
+
+1. **Confirm and scope.** Confirm the reported behavior (“Remote acknowledgments slow OLTP”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Measure cross-region round-trip times, primary transaction p95 and synchronous commit waits.
+3. **Isolate root cause.** Quantify how much additional RTT the synchronous replica adds versus local secondary hardening.
+4. **Mitigate safely.** Reduce optional cross-region synchronous commitments only with documented availability and data-loss-risk approval. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Re-evaluate regional HA/DR topology and async/sync placement against RPO/RTO and latency SLOs. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Verify commit latency, failover behavior and agreed recovery objectives in controlled drills. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+> **HA/DR safety:** Protect agreed RPO/RTO, failover sequencing, and data-loss commitments when making replica, routing or sync-mode changes.
+
+<a id="case-077"></a>
+### Case 077 — Log Shipping Secondary Falls Behind
+
+**Observed symptom:** Restore queue accumulates.  
+**Primary starting evidence:** Inspect backup-copy-restore job history.  
+**Applies to:** `SQL,VM,HYB` · **Reader-demand estimate:** `H`
+
+1. **Confirm and scope.** Confirm the reported behavior (“Restore queue accumulates”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Compare transaction log backup, copy and restore job timestamps, sizes and error history.
+3. **Isolate root cause.** Determine whether backup generation, transfer bandwidth or restore throughput is the slowest stage.
+4. **Mitigate safely.** Retry the failed stage or allocate approved temporary transfer capacity after checking backup chain. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Repair job schedules, network paths, restore throughput and alerting for each stage. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Confirm secondary delay and backup-chain integrity across successive log files. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+> **HA/DR safety:** Protect agreed RPO/RTO, failover sequencing, and data-loss commitments when making replica, routing or sync-mode changes.
+
+<a id="case-078"></a>
+### Case 078 — Distributed Availability Groups Have Unstable Lag
+
+**Observed symptom:** Inter-site replication delay.  
+**Primary starting evidence:** Inspect distributed AG state and transport.  
+**Applies to:** `SQL,VM,HYB` · **Reader-demand estimate:** `E`
+
+1. **Confirm and scope.** Confirm the reported behavior (“Inter-site replication delay”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Inspect global and forwarder replica queues, endpoint connectivity, log send/redo rates and region metrics.
+3. **Isolate root cause.** Identify the link or replica where lag begins; compare waits and logs during the same interval.
+4. **Mitigate safely.** Pause nonessential high-log-volume work and mitigate unstable network path under HA procedures. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Improve cross-region network, replica sizing or topology after a recovery-risk assessment. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Monitor send/redo queues and simulate planned failover without breaching RPO/RTO. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+> **HA/DR safety:** Protect agreed RPO/RTO, failover sequencing, and data-loss commitments when making replica, routing or sync-mode changes.
+
+<a id="case-079"></a>
+### Case 079 — Hybrid Application-to-Database Latency Is Excessive
+
+**Observed symptom:** App is slow only across hybrid link.  
+**Primary starting evidence:** Measure round trips and chatty call patterns.  
+**Applies to:** `HYB,VM,DB,MI` · **Reader-demand estimate:** `H`
+
+1. **Confirm and scope.** Confirm the reported behavior (“App is slow only across hybrid link”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Measure end-to-end API call and SQL execution durations, packet round trips and app-to-database RTT.
+3. **Isolate root cause.** Identify excessive chatty ORM/database calls, VPN/ExpressRoute path latency or TLS/connection establishment overhead.
+4. **Mitigate safely.** Batch optional calls or shift a read-heavy component closer to data if safe. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Use set-based calls, connection pooling and well-placed app services; fix network routing with network team. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Verify end-to-end p95, RTT, call count and consistency across local and cloud callers. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+<a id="case-080"></a>
+### Case 080 — Linked-Server Queries Stall Across Environments
+
+**Observed symptom:** Distributed query takes minutes.  
+**Primary starting evidence:** Inspect remote query plans and data movement.  
+**Applies to:** `SQL,VM,HYB,MI` · **Reader-demand estimate:** `H`
+
+1. **Confirm and scope.** Confirm the reported behavior (“Distributed query takes minutes”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Measure linked-server wait types, remote query duration, returned rows and remote plan.
+3. **Isolate root cause.** Check whether predicate pushdown occurs or whether enormous remote datasets are pulled locally.
+4. **Mitigate safely.** Limit affected scheduled distributed report or materialize a bounded extract temporarily. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Rewrite as parameterized remote execution/OPENQUERY where appropriate, stage data near consumers and optimize both endpoints. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Verify bytes transferred, remote CPU, correctness and total elapsed time including network. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+## Part IX — Azure SQL Database, Managed Instance and Azure VMs
+
+<a id="case-081"></a>
+### Case 081 — Azure SQL Database CPU Reaches Its Compute Limit
+
+**Observed symptom:** CPU percent stays near 100.  
+**Primary starting evidence:** Query Store and Azure resource utilization metrics.  
+**Applies to:** `DB` · **Reader-demand estimate:** `VH`
+
+1. **Confirm and scope.** Confirm the reported behavior (“CPU percent stays near 100”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Capture sys.dm_db_resource_stats or Azure metrics CPU percent, compute tier and top CPU queries.
+3. **Isolate root cause.** Check if high CPU is caused by a plan regression, a new workload or a persistent resource ceiling.
+4. **Mitigate safely.** Temporarily scale compute within the approved budget only when needed to restore service. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Tune top CPU query and concurrency; choose a sustainable vCore/service tier after workload analysis. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Confirm CPU headroom, p95 latency, throttling symptoms and hourly compute cost. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+> **Azure cost/scope:** Confirm service-tier quotas, available monitoring scope, approval for scaling, and cost impact; tenant OS counters do not exist for Azure SQL Database.
+
+<a id="case-082"></a>
+### Case 082 — Azure SQL Database Data I/O Reaches 100 Percent
+
+**Observed symptom:** Resource dashboard shows I/O saturation.  
+**Primary starting evidence:** Inspect data I/O percent and high-read queries.  
+**Applies to:** `DB` · **Reader-demand estimate:** `VH`
+
+1. **Confirm and scope.** Confirm the reported behavior (“Resource dashboard shows I/O saturation”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Inspect avg_data_io_percent, database I/O metrics, top physical-read queries and scan-heavy plans.
+3. **Isolate root cause.** Separate scan amplification from service-tier data-I/O limits and background operations.
+4. **Mitigate safely.** Delay discretionary full scans/ETL or scale tier during an approved emergency. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Tune scans, indexes and data access before buying permanent I/O capacity. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Verify data I/O percentage, read latency, logical reads and query p95 after correction. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+> **Azure cost/scope:** Confirm service-tier quotas, available monitoring scope, approval for scaling, and cost impact; tenant OS counters do not exist for Azure SQL Database.
+
+<a id="case-083"></a>
+### Case 083 — Azure SQL Log Write Percent Stays Saturated
+
+**Observed symptom:** Commit throughput stalls.  
+**Primary starting evidence:** Review log write percent and write-intensive SQL.  
+**Applies to:** `DB` · **Reader-demand estimate:** `H`
+
+1. **Confirm and scope.** Confirm the reported behavior (“Commit throughput stalls”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Inspect avg_log_write_percent, write batch rate, transaction size and affected DML plans.
+3. **Isolate root cause.** Check whether long transactions, excessive indexes, auditing or tier caps drive log pressure.
+4. **Mitigate safely.** Reduce discretionary write batches and apply bounded commit batching when semantics allow. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Optimize write amplification, indexes and service tier after measuring steady-state log demand. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Confirm log write percent remains below saturation, commits succeed and write latency normalizes. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+> **Azure cost/scope:** Confirm service-tier quotas, available monitoring scope, approval for scaling, and cost impact; tenant OS counters do not exist for Azure SQL Database.
+
+<a id="case-084"></a>
+### Case 084 — DTU or vCore Sizing Does Not Match Workload
+
+**Observed symptom:** Resource peaks or high cost.  
+**Primary starting evidence:** Compare CPU, I/O, memory and workload baseline.  
+**Applies to:** `DB` · **Reader-demand estimate:** `H`
+
+1. **Confirm and scope.** Confirm the reported behavior (“Resource peaks or high cost”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Correlate DTU/vCore/worker limits with peak CPU, I/O, memory and actual query throughput.
+3. **Isolate root cause.** Identify which dimension is saturated instead of scaling compute blindly.
+4. **Mitigate safely.** Use a short approved scale-up to protect service while the primary bottleneck is fixed. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Choose suitable purchasing model, tier and compute size from a representative peak baseline. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Validate response time, concurrency, resource headroom and Azure bill after right-sizing. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+> **Azure cost/scope:** Confirm service-tier quotas, available monitoring scope, approval for scaling, and cost impact; tenant OS counters do not exist for Azure SQL Database.
+
+<a id="case-085"></a>
+### Case 085 — Azure SQL Serverless Resume Adds Connection Delay
+
+**Observed symptom:** First connection is slow after inactivity.  
+**Primary starting evidence:** Correlate resume events and auto-pause setting.  
+**Applies to:** `DB` · **Reader-demand estimate:** `H`
+
+1. **Confirm and scope.** Confirm the reported behavior (“First connection is slow after inactivity”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Measure serverless pause state, auto-resume duration, cold connection attempts and first-query latency.
+3. **Isolate root cause.** Separate wake-up delay from actual SQL compilation/physical-read cold-start time.
+4. **Mitigate safely.** Prevent pause for a critical window by approved auto-pause policy or workload schedule changes. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Use provisioned compute or tune auto-pause/delay for strict latency requirements; document cost tradeoff. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Compare first-connection p95, steady-state p95 and idle compute cost. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+> **Azure cost/scope:** Confirm service-tier quotas, available monitoring scope, approval for scaling, and cost impact; tenant OS counters do not exist for Azure SQL Database.
+
+<a id="case-086"></a>
+### Case 086 — One Elastic Pool Database Affects Other Databases
+
+**Observed symptom:** Several tenants slow at once.  
+**Primary starting evidence:** Inspect pool and database-level utilization.  
+**Applies to:** `DB` · **Reader-demand estimate:** `H`
+
+1. **Confirm and scope.** Confirm the reported behavior (“Several tenants slow at once”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Compare each elastic-pool member's CPU, workers and data/log I/O with pool-wide limits.
+3. **Isolate root cause.** Identify noisy-neighbor database and correlate peaks to its jobs and query shapes.
+4. **Mitigate safely.** Throttle/reschedule the identified tenant's optional workloads or temporarily move service if approved. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Set per-database limits, tune top statements and resize/redesign pool allocation. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Verify p95 latency and fair resource use for all member databases alongside monthly spend. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+> **Azure cost/scope:** Confirm service-tier quotas, available monitoring scope, approval for scaling, and cost impact; tenant OS counters do not exist for Azure SQL Database.
+
+<a id="case-087"></a>
+### Case 087 — Managed Instance General Purpose Storage Is Latency Bound
+
+**Observed symptom:** High file latency under load.  
+**Primary starting evidence:** Inspect MI file limits, IOPS and tier metrics.  
+**Applies to:** `MI` · **Reader-demand estimate:** `H`
+
+1. **Confirm and scope.** Confirm the reported behavior (“High file latency under load”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Inspect Managed Instance file I/O latency, storage tier utilization and heavy scan/write query plans.
+3. **Isolate root cause.** Determine whether General Purpose remote storage latency, log path, or SQL scans dominate.
+4. **Mitigate safely.** Reschedule optional I/O-heavy operations or approved compute/storage adjustment. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Tune hot queries, data/log access and evaluate tier migration where actual workload requires different storage behavior. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Compare physical I/O latency, service SLO and total MI cost with baseline. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+> **Azure cost/scope:** Confirm service-tier quotas, available monitoring scope, approval for scaling, and cost impact; tenant OS counters do not exist for Azure SQL Database.
+
+<a id="case-088"></a>
+### Case 088 — Managed Instance Reaches Worker or Session Limits
+
+**Observed symptom:** Connections fail or queue.  
+**Primary starting evidence:** Inspect resource governance and active sessions.  
+**Applies to:** `MI` · **Reader-demand estimate:** `H`
+
+1. **Confirm and scope.** Confirm the reported behavior (“Connections fail or queue”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Check supported worker/session counters, connection telemetry and query concurrency during failure periods.
+3. **Isolate root cause.** Identify leaking connections, unbounded app parallelism, blockers or long-running requests.
+4. **Mitigate safely.** Reduce connection storm via app pool limits or request backpressure, preserving critical requests. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Fix connection leaks, pool configuration and resource sizing; optimize long-lived requests. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Verify peak workers/sessions, connection errors and stable transaction throughput. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+> **Azure cost/scope:** Confirm service-tier quotas, available monitoring scope, approval for scaling, and cost impact; tenant OS counters do not exist for Azure SQL Database.
+
+<a id="case-089"></a>
+### Case 089 — SQL Server on Azure VM Hits Disk or VM IOPS Limits
+
+**Observed symptom:** Latency despite healthy-looking SQL plans.  
+**Primary starting evidence:** Compare disk caps, uncached IOPS and VM throughput.  
+**Applies to:** `VM` · **Reader-demand estimate:** `VH`
+
+1. **Confirm and scope.** Confirm the reported behavior (“Latency despite healthy-looking SQL plans”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Check VM and data-disk IOPS, throughput, latency and storage-credit or burst metrics with SQL file stats.
+3. **Isolate root cause.** Compare observed limit with both VM aggregate ceiling and individual disk caps; check host-cache configuration.
+4. **Mitigate safely.** Throttle bulk I/O, or temporarily move to a suitable disk/VM SKU after an approved plan. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Right-size VM/disks, stripe where appropriate, use validated caching and optimize SQL reads/writes. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Confirm uncached/total IOPS headroom, file latency, backup speed and p95 query response. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+> **Azure cost/scope:** Confirm service-tier quotas, available monitoring scope, approval for scaling, and cost impact; tenant OS counters do not exist for Azure SQL Database.
+
+<a id="case-090"></a>
+### Case 090 — Azure VM tempdb Storage Configuration Causes Slowdowns
+
+**Observed symptom:** tempdb stalls or disappears after reprovisioning.  
+**Primary starting evidence:** Check temp disk lifecycle and SQL IaaS setup.  
+**Applies to:** `VM` · **Reader-demand estimate:** `H`
+
+1. **Confirm and scope.** Confirm the reported behavior (“tempdb stalls or disappears after reprovisioning”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Inspect tempdb file paths and sizes, local SSD availability, provisioning behavior and contention waits.
+3. **Isolate root cause.** Determine whether tempdb is on unexpectedly slow storage, incorrectly recreated after VM reimage, or suffering allocation latches.
+4. **Mitigate safely.** Reduce spill-heavy jobs if tempdb storage is the immediate chokepoint. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Plan supported tempdb placement on Azure VM temporary SSD where appropriate, with safe restart/provisioning automation. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Validate tempdb survives intended service lifecycle behavior, has correct permissions and meets wait/latency targets. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+> **Azure cost/scope:** Confirm service-tier quotas, available monitoring scope, approval for scaling, and cost impact; tenant OS counters do not exist for Azure SQL Database.
+
+## Part X — SQL Server 2025, Upgrades, Automation and Validation
+
+<a id="case-091"></a>
+### Case 091 — A Compatibility-Level Upgrade Regresses Queries
+
+**Observed symptom:** Slow queries follow compatibility change.  
+**Primary starting evidence:** Compare plans and CE behavior with Query Store.  
+**Applies to:** `SQL25,DB,MI` · **Reader-demand estimate:** `VH`
+
+1. **Confirm and scope.** Confirm the reported behavior (“Slow queries follow compatibility change”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Record SQL build, old/new compatibility level, Query Store plans and regression timing.
+3. **Isolate root cause.** A/B test changed CE/IQP behavior against exact workload and test old/new plan hints rather than flip database-wide blindly.
+4. **Mitigate safely.** Temporarily force verified good plans for impacted queries or revert application upgrade path if necessary. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Adopt targeted Query Store hints/query rewrites and remediate features/estimates before planned compatibility migration. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Verify all critical queries, plan variants and release checks at the chosen compatibility level. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+<a id="case-092"></a>
+### Case 092 — Optional Parameter Plan Optimization Does Not Engage
+
+**Observed symptom:** Optional-filter queries reuse poor plan.  
+**Primary starting evidence:** Check level 170, eligibility and skipped-reason events.  
+**Applies to:** `SQL25,DB` · **Reader-demand estimate:** `E`
+
+1. **Confirm and scope.** Confirm the reported behavior (“Optional-filter queries reuse poor plan”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Verify engine/platform support, database compatibility level 170 and OPTIONAL_PARAMETER_OPTIMIZATION database setting.
+3. **Isolate root cause.** Inspect optional predicates, OPPO skip reasons/Extended Events and query variant plans; check unsupported query shapes.
+4. **Mitigate safely.** For a critical optional filter, use validated explicit IF branches or dynamic typed parameterized SQL instead of assuming OPPO will help. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Correct unsupported/non-SARGable optional predicate shape, or enable feature only after testing eligible platform/configuration. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Check query variants for NULL and non-NULL inputs and compare CPU, reads and p95 latency. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+<a id="case-093"></a>
+### Case 093 — Parameter Sensitive Plan Optimization Is Ineffective
+
+**Observed symptom:** Skewed parameters still cause variance.  
+**Primary starting evidence:** Inspect PSP variants and eligibility.  
+**Applies to:** `SQL,VM,DB,MI` · **Reader-demand estimate:** `H`
+
+1. **Confirm and scope.** Confirm the reported behavior (“Skewed parameters still cause variance”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Check compatibility >=160, Query Store visibility and whether PSP is enabled on the platform.
+3. **Isolate root cause.** Use parameter matrices and dispatcher/query variant plans to confirm eligible equality predicates and cardinality skew.
+4. **Mitigate safely.** Use a targeted known-good plan or statement decomposition when PSP is not applicable. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Refresh relevant statistics, refactor problematic predicates or adjust PSP/query-scoped settings with controlled A/B evidence. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Measure runtime for representative parameter groups, not only the value used in compilation. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+<a id="case-094"></a>
+### Case 094 — Optimized Locking Is Disabled or Misconfigured
+
+**Observed symptom:** Expected concurrency gains do not occur.  
+**Primary starting evidence:** Check engine, tier, ADR, RCSI and opt-in state.  
+**Applies to:** `SQL25,DB,MI` · **Reader-demand estimate:** `E`
+
+1. **Confirm and scope.** Confirm the reported behavior (“Expected concurrency gains do not occur”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Check SQL Server 2025 or supported Azure platform and inspect ADR, optimized locking and RCSI requirements.
+3. **Isolate root cause.** Measure lock footprint and blocking before/after; identify lock types and version store pressure.
+4. **Mitigate safely.** Do not change database-wide settings during an incident unless an explicit compatibility/rollback decision has been made. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Enable/adjust supported optimized locking settings only after prerequisites and workload tests; alternatively fix hot transactions directly. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Confirm lower lock memory/blocking without breaking isolation expectations or inflating version storage. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+<a id="case-095"></a>
+### Case 095 — Dynamic SQL Compilation Storms Reduce Throughput
+
+**Observed symptom:** High compilations under identical sp_executesql calls.  
+**Primary starting evidence:** Inspect compile contention and plan-cache patterns.  
+**Applies to:** `SQL25` · **Reader-demand estimate:** `E`
+
+1. **Confirm and scope.** Confirm the reported behavior (“High compilations under identical sp_executesql calls”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Collect compilations/sec, plan-cache reuses and SQL text patterns generated by the application or assistant.
+3. **Isolate root cause.** Identify distinct literal variants, schema changes, frequent recompiles and compilation-time waits.
+4. **Mitigate safely.** Rate-limit the offending generator or pause repetitive query construction under incident command. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Generate stable parameterized SQL, reuse safe templates and limit dynamic object-name variation. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Verify cache reuse, compile CPU and correct handling of different literal/parameter combinations. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+<a id="case-096"></a>
+### Case 096 — Degree of Parallelism Feedback Causes Plan Variability
+
+**Observed symptom:** DOP changes across executions.  
+**Primary starting evidence:** Inspect Query Store feedback and performance history.  
+**Applies to:** `SQL,VM,DB,MI` · **Reader-demand estimate:** `E`
+
+1. **Confirm and scope.** Confirm the reported behavior (“DOP changes across executions”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Confirm Query Store READ_WRITE, compatibility >=160 and DOP feedback eligibility in the platform/update policy.
+3. **Isolate root cause.** Read feedback status and compare CPU, waits, parallel threads and runtime before/after plan variation.
+4. **Mitigate safely.** Disable feedback only for a demonstrated regression through the supported scoped/query mechanism after testing. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Improve query/cardinality estimates and parallelism defaults, then reassess feedback necessity. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Benchmark response time, total CPU, workload throughput and plan stability under variable concurrency. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+<a id="case-097"></a>
+### Case 097 — Cardinality Estimation Feedback Is Not Helping
+
+**Observed symptom:** Estimation-driven regressions continue.  
+**Primary starting evidence:** Check feedback eligibility and persistence.  
+**Applies to:** `SQL,VM,DB,MI` · **Reader-demand estimate:** `E`
+
+1. **Confirm and scope.** Confirm the reported behavior (“Estimation-driven regressions continue”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Inspect Query Store feedback state, compat >=160 and operator estimates for repeated eligible queries.
+3. **Isolate root cause.** Check whether CE feedback is skipped, fails to persist, or is overridden by hints or unstable statement forms.
+4. **Mitigate safely.** Use a safe alternative known-good plan only when the regression is clear. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Update distributions/statistics and rewrite problematic joins/predicates; avoid speculative global CE setting changes. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Verify row-estimate accuracy and p95 performance across repeated executions and parameter sets. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+<a id="case-098"></a>
+### Case 098 — Automatic Tuning Recommendations Need Human Review
+
+**Observed symptom:** Tuning action changes plan unexpectedly.  
+**Primary starting evidence:** Review recommendation evidence and before/after data.  
+**Applies to:** `DB,SQL25` · **Reader-demand estimate:** `E`
+
+1. **Confirm and scope.** Confirm the reported behavior (“Tuning action changes plan unexpectedly”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Review supported Azure automatic tuning recommendations, estimated benefit, active policy and rollback signals.
+3. **Isolate root cause.** Independently inspect the affected query, business importance, write costs and recommendation evidence.
+4. **Mitigate safely.** Apply one reversible recommendation first in a controlled approval window; avoid bulk-accepting all suggestions. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Retain only proven improvements and formalize review for plan forcing/index suggestions, including stale recommendation cleanup. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Compare CPU, reads, write amplification, p95 and whether automatic revert/recommendation state matches evidence. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+<a id="case-099"></a>
+### Case 099 — AI-Generated Index Advice Harms Write Throughput
+
+**Observed symptom:** Suggested index improves reads but slows writes.  
+**Primary starting evidence:** Benchmark read/write costs, size and maintenance.  
+**Applies to:** `ALL` · **Reader-demand estimate:** `E`
+
+1. **Confirm and scope.** Confirm the reported behavior (“Suggested index improves reads but slows writes”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Inspect the AI-generated CREATE INDEX advice against actual plans, existing indexes, predicates and write workload.
+3. **Isolate root cause.** Benchmark read improvement versus insert/update/delete latency, storage, logging and maintenance on a representative replay.
+4. **Mitigate safely.** Do not execute unattended index changes in production; reject duplicates or speculative suggestions. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Approve a minimal index design only if mixed-workload benchmarks show net benefit, with a scripted rollback. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Verify application p95 for both reads and writes plus log volume and storage growth; record DBA approval. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+<a id="case-100"></a>
+### Case 100 — An Optimization Looks Faster but Fails End-to-End SLAs
+
+**Observed symptom:** Query faster but app/cost still unacceptable.  
+**Primary starting evidence:** Compare p95/p99, throughput, errors and cloud cost.  
+**Applies to:** `ALL` · **Reader-demand estimate:** `H`
+
+1. **Confirm and scope.** Confirm the reported behavior (“Query faster but app/cost still unacceptable”). Capture start time, affected users/transactions, current concurrency and matching healthy baseline; document any recent deployment or configuration change.
+2. **Collect evidence.** Collect business-level p95/p99, errors, timeouts, throughput, Azure spend and SQL-side runtimes for the same period.
+3. **Isolate root cause.** Trace user journey from client, API and network to database to find regressions outside SQL after tuning.
+4. **Mitigate safely.** Roll back the SQL change when total service metrics degrade even if its microbenchmark looks faster. Record scope, operator, expected side effects, approval and rollback trigger before changing production behavior.
+5. **Apply lasting correction.** Optimize the whole transaction path and set business-facing SLIs/SLOs with end-to-end monitoring. Stage/replay-test the change on equivalent data and include both read and write regression checks when relevant.
+6. **Verify and close.** Require stable real-traffic or production-like replay evidence of improved end-to-end SLO and acceptable cost. Compare with the pre-change baseline and document a monitoring threshold and regression/rollback plan.
+
+---
+
+## Reusable read-only diagnostic SQL toolbox
+
+**Use:** Run only with appropriate read permissions and adjust database context. Query Store and DMV permissions change between SQL Server versions and Azure services. Keep collection windows short when the server is already under heavy load.
+
+### T1 — What is running, waiting, or blocked right now?
+
+```sql
+SELECT r.session_id, r.status, DB_NAME(r.database_id) AS database_name,
+       r.cpu_time AS cpu_ms, r.total_elapsed_time AS elapsed_ms,
+       r.logical_reads, r.reads, r.writes, r.wait_type, r.wait_time AS wait_ms,
+       r.blocking_session_id,
+       LEFT(t.text, 1000) AS batch_text
+FROM sys.dm_exec_requests AS r
+OUTER APPLY sys.dm_exec_sql_text(r.sql_handle) AS t
+WHERE r.session_id <> @@SPID AND r.session_id > 50
+ORDER BY r.total_elapsed_time DESC;
+```
+This is a point-in-time sample and does **not** reveal a sleeping head blocker by itself. Combine it with transaction and session DMVs when blocking is suspected.
+
+### T2 — Which cached statements have consumed the most CPU?
+
+```sql
+SELECT TOP (20) qs.execution_count,
+       CAST(qs.total_worker_time / 1000.0 AS decimal(18,1)) AS total_cpu_ms,
+       CAST(qs.total_worker_time / NULLIF(qs.execution_count,0) / 1000.0
+            AS decimal(18,1)) AS avg_cpu_ms,
+       qs.total_logical_reads,
+       LEFT(st.text, 1000) AS statement_batch
+FROM sys.dm_exec_query_stats AS qs
+CROSS APPLY sys.dm_exec_sql_text(qs.sql_handle) AS st
+ORDER BY qs.total_worker_time DESC;
+```
+Cache DMVs represent plans currently cached, not complete historical workload. Use Query Store to examine execution windows and evicted/recompiled plans where available.
+
+### T3 — Which queries are waiting for or consuming big memory grants?
+
+```sql
+SELECT session_id, request_id, request_time, grant_time,
+       requested_memory_kb, granted_memory_kb, used_memory_kb, wait_time_ms
+FROM sys.dm_exec_query_memory_grants
+ORDER BY requested_memory_kb DESC;
+```
+
+### T4 — Is file I/O latency increasing? (SQL Server / Azure VM / supported MI)
+
+```sql
+SELECT DB_NAME(vfs.database_id) AS database_name, mf.name AS file_name,
+       vfs.num_of_reads, vfs.num_of_writes,
+       CAST(vfs.io_stall_read_ms * 1.0 / NULLIF(vfs.num_of_reads,0)
+            AS decimal(18,2)) AS avg_read_ms,
+       CAST(vfs.io_stall_write_ms * 1.0 / NULLIF(vfs.num_of_writes,0)
+            AS decimal(18,2)) AS avg_write_ms
+FROM sys.dm_io_virtual_file_stats(NULL, NULL) AS vfs
+JOIN sys.master_files AS mf
+  ON mf.database_id = vfs.database_id AND mf.file_id = vfs.file_id
+ORDER BY avg_read_ms DESC;
+```
+Note: these are cumulative averages since counters were reset; collect timestamped deltas during the incident. Metadata permissions/visibility vary on managed platforms.
+
+### T5 — Query Store: slowest plan averages in the selected database
+
+```sql
+SELECT TOP (20) q.query_id, p.plan_id, SUM(rs.count_executions) AS executions,
+       CAST(SUM(CAST(rs.avg_duration AS float) * rs.count_executions)
+            / NULLIF(SUM(rs.count_executions),0) / 1000.0
+            AS decimal(18,2)) AS avg_duration_ms,
+       CAST(SUM(CAST(rs.avg_cpu_time AS float) * rs.count_executions)
+            / NULLIF(SUM(rs.count_executions),0) / 1000.0
+            AS decimal(18,2)) AS avg_cpu_ms
+FROM sys.query_store_runtime_stats AS rs
+JOIN sys.query_store_plan AS p ON p.plan_id = rs.plan_id
+JOIN sys.query_store_query AS q ON q.query_id = p.query_id
+JOIN sys.query_store_runtime_stats_interval AS i
+  ON i.runtime_stats_interval_id = rs.runtime_stats_interval_id
+WHERE i.start_time >= DATEADD(hour, -4, SYSDATETIMEOFFSET())
+GROUP BY q.query_id, p.plan_id
+ORDER BY avg_duration_ms DESC;
+```
+Query Store durations are stored in **microseconds**, so divide by 1,000 for milliseconds. The window is database-local and includes multiple plans; compare periods and workload mix before deciding a regression.
+
+### T6 — Azure SQL Database: recent utilization by resource category
+
+```sql
+SELECT TOP (60) end_time, avg_cpu_percent, avg_data_io_percent,
+       avg_log_write_percent, avg_memory_usage_percent
+FROM sys.dm_db_resource_stats
+ORDER BY end_time DESC;
+```
+Applies to **Azure SQL Database**. Check documented column support on the current service tier. Azure Monitor and `sys.resource_stats` provide broader history, depending on service and access.
+
+### T7 — Check database compatibility and Query Store operational mode
+
+```sql
+SELECT name, compatibility_level, is_read_committed_snapshot_on
+FROM sys.databases
+WHERE database_id = DB_ID();
+
+SELECT actual_state_desc, desired_state_desc, readonly_reason,
+       current_storage_size_mb, max_storage_size_mb
+FROM sys.database_query_store_options;
+```
+Check target version and whether a Query Store option is valid before relying on the result. Use `sys.database_scoped_configurations` to inspect OPPO/PSP settings when relevant.
+
+## Measurement worksheet (copy for each incident)
+
+| Evidence field | Before | After | Target / result |
+|---|---|---|---|
+| Environment, version, compatibility level |  |  |  |
+| Incident window and request mix |  |  |  |
+| Business transaction p50 / p95 / p99 |  |  |  |
+| SQL query duration / CPU / logical reads |  |  |  |
+| CPU utilization and active requests |  |  |  |
+| Blocking / deadlock rate |  |  |  |
+| Dominant waits over comparable interval |  |  |  |
+| Data / log I/O latency or saturation |  |  |  |
+| Tempdb pressure and memory grant spills |  |  |  |
+| Throughput, errors, timeout rate |  |  |  |
+| Azure tier / VM size / cost change |  |  |  |
+| Change approval, rollback test, owner |  |  |  |
+
+## Source material and technical verification
+
+These are official Microsoft Learn references for the methodology and platform-specific feature support. Their content can change; re-check before publication and after service updates.
+
+1. [Troubleshoot slow-running queries in SQL Server](https://learn.microsoft.com/en-us/troubleshoot/sql/database-engine/performance/troubleshoot-slow-running-queries)
+2. [Troubleshoot an entire SQL Server that appears slow](https://learn.microsoft.com/en-us/troubleshoot/sql/database-engine/performance/troubleshoot-entire-sqlserver-slow)
+3. [Understand and resolve blocking problems](https://learn.microsoft.com/en-us/troubleshoot/sql/database-engine/performance/understand-resolve-blocking)
+4. [Monitor performance with Query Store](https://learn.microsoft.com/en-us/sql/relational-databases/performance/monitoring-performance-by-using-the-query-store)
+5. [Use the system_health session](https://learn.microsoft.com/en-us/sql/relational-databases/extended-events/use-the-system-health-session)
+6. [Azure SQL: detect query performance bottlenecks](https://learn.microsoft.com/en-us/azure/azure-sql/database/identify-query-performance-issues)
+7. [SQL Server on Azure VMs: performance baseline](https://learn.microsoft.com/en-us/azure/azure-sql/virtual-machines/windows/performance-guidelines-best-practices-collect-baseline)
+8. [SQL Server on Azure VMs: storage best practices](https://learn.microsoft.com/en-us/azure/azure-sql/virtual-machines/windows/performance-guidelines-best-practices-storage)
+9. [Optional parameter plan optimization (OPPO)](https://learn.microsoft.com/en-us/sql/relational-databases/performance/optional-parameter-optimization)
+10. [Parameter sensitive plan optimization (PSP)](https://learn.microsoft.com/en-us/sql/relational-databases/performance/parameter-sensitive-plan-optimization)
+11. [Optimized locking](https://learn.microsoft.com/en-us/sql/relational-databases/performance/optimized-locking)
+12. [Intelligent Query Processing features and versions](https://learn.microsoft.com/en-us/sql/relational-databases/performance/intelligent-query-processing)
+13. [Memory grant feedback](https://learn.microsoft.com/en-us/sql/relational-databases/performance/intelligent-query-processing-memory-grant-feedback)
+14. [Azure SQL automatic tuning](https://learn.microsoft.com/en-us/azure/azure-sql/database/automatic-tuning-overview)
+
+## Editorial completion checklist for a production-ready book
+
+- [ ] Independently lab-test every T-SQL sample against the explicitly listed version/tier and required permissions.
+- [ ] Add real annotated execution plans and evidence screenshots; anonymize all production data.
+- [ ] For each case, include a safe lab, expected evidence, false-positive scenario, alternative root causes, and rollback script.
+- [ ] Add incident narratives derived from verified or synthetic examples, clearly marking synthetic cases.
+- [ ] Add Microsoft Learn footnotes or URLs per chapter and recheck changed cloud feature policies.
+- [ ] Include change-control and data-integrity procedures for every write/configuration action.
+- [ ] Validate KDP/EPUB link navigation and code formatting in the final edition.
+
+---
+**End of draft resolution playbook — 100 of 100 cases.**
