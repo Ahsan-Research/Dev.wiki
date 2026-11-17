@@ -224,6 +224,8 @@ That last sentence sounds familiar. The database is often the first suspect. Som
 
 Our example is **fictional but technically realistic**. The application usually responds in 1.2 seconds, now takes 18.5 seconds, and serves roughly 450 affected users. The slowdown began at 9:12 AM. Our aim is to restore service and understand why, not to perform random tuning.
 
+<img width="1024" height="572" alt="image" src="https://github.com/user-attachments/assets/1ef044b3-6eaf-4fe2-b46e-604c3227910f" />
+
 #### Before touching anything: three questions
 
 1. **What changed?** Was there a release, ETL job, failover, data load, backup, antivirus scan, index maintenance job, Azure scaling event, or networking change?
@@ -244,6 +246,10 @@ Our example is **fictional but technically realistic**. The application usually 
 | Azure SQL database resource percentages approach 100% | Service-tier CPU/data/log/worker limits | Increasing service tier is the only fix |
 
 **Important:** A wait type is a clue, not proof. Correlate multiple measurements taken during the incident.
+
+
+<img width="1536" height="1024" alt="image" src="https://github.com/user-attachments/assets/77feb56f-1ace-451a-8060-58a56ba98522" />
+
 
 ### Step 1 — Confirm and scope the incident
 
