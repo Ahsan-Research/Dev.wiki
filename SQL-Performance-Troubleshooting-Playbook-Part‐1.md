@@ -618,6 +618,8 @@ The problem is not solved simply because a page loaded quickly once. Re-run repr
 
 The most valuable DBA isn't necessarily the person who types the fastest SQL. It's the person who can explain, calmly and convincingly, **why this particular SQL statement or infrastructure change will resolve this particular incident**.
 
+<img width="765" height="1024" alt="image" src="https://github.com/user-attachments/assets/5194194f-3119-45f8-9635-5f66a55fb545" />
+
 ### Supported platforms and caveats
 
 | Platform | Appropriate first steps | Important caveat |
@@ -628,17 +630,11 @@ The most valuable DBA isn't necessarily the person who types the fastest SQL. It
 | Azure SQL Database | Scripts 1–5, 6A, 7–8 as permitted | Visibility is database-scoped; use `sys.dm_db_resource_stats`, not MI resource view |
 | Hybrid application/database | Database scripts plus app/API/network traces | A T-SQL-only investigation cannot measure the full application path |
 
-### Microsoft Learn references (checked November 2026)
 
-- [Troubleshoot slow-running queries](https://learn.microsoft.com/en-us/troubleshoot/sql/database-engine/performance/troubleshoot-slow-running-queries)
-- [Troubleshoot slow SQL Server performance across all queries](https://learn.microsoft.com/en-us/troubleshoot/sql/database-engine/performance/troubleshoot-entire-sqlserver-slow)
-- [Monitor Azure SQL Database with DMVs](https://learn.microsoft.com/en-us/azure/azure-sql/database/monitoring-with-dmvs)
-- [Understand and resolve Azure SQL Database blocking](https://learn.microsoft.com/en-us/azure/azure-sql/database/understand-resolve-blocking)
-- [Query Store performance tuning](https://learn.microsoft.com/en-us/sql/relational-databases/performance/tune-performance-with-the-query-store)
-- [Azure SQL Database resource statistics](https://learn.microsoft.com/en-us/sql/relational-databases/system-dynamic-management-views/sys-dm-db-resource-stats-azure-sql-database)
-- [Azure SQL Managed Instance server resource statistics](https://learn.microsoft.com/en-us/sql/relational-databases/system-catalog-views/sys-server-resource-stats-azure-sql-database)
 
 **Editorial note:** All SQL samples are intended as diagnostic examples and must be tested against the target platform, version, permissions and workload. Example outputs and incident metrics are fictional; no production change has been performed or verified on an actual server.
+
+
 
 
 ---
