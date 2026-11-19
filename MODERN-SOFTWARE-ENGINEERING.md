@@ -2239,3 +2239,1950 @@ Selecting an approach requires first identifying non-negotiable constraints and 
 **A3.25.** Training material proves at most that information exists. It does not prove that practices are performed, effective, scoped correctly, or independently appraised. Official CMMI ratings require an applicable appraisal method and evidence; product safety additionally requires direct assurance appropriate to the system.
 
 ---
+
+# CHAPTER 4. AGILE SOFTWARE DEVELOPMENT AND SAAS ENGINEERING
+
+*Part I — Fundamentals of Software Engineering*
+
+> **Academic level:** Level 1 foundations, Level 2 applied engineering, with optional Level 3 SaaS governance extensions. **Continuing teaching case:** Meridian University Payments Service (MUPS) is a fictional university-facing platform. Its product figures, team members, transactions, and incidents are hypothetical and are not presented as observations from a real organization.
+
+## Chapter overview
+
+An institution may know that it needs an online payment service while remaining uncertain about what students will actually find usable, which bank interfaces will be reliable, or how quickly support staff can resolve failed payments. This creates a characteristic engineering problem: decisions must be made before all relevant information is available, yet each decision can create financial, security, accessibility, and architectural obligations. Agile software development offers a disciplined way to reduce uncertainty through short feedback cycles and collaborative learning; it does not remove the need for architecture, evidence, or governance. Software as a Service (SaaS) adds a second challenge: the product is not merely delivered once; it is operated continuously for multiple customers whose data, performance expectations, and evolving needs must remain protected.
+
+Chapter 3 compared life-cycle arrangements, including sequential, incremental, iterative, and risk-driven models. This chapter examines a family of practices commonly used within iterative and incremental delivery: the Agile Manifesto, Scrum, Kanban, Extreme Programming (XP), test-driven development, continuous integration and delivery, user-story planning, Lean thinking, and SaaS economics. Their common value is not a requirement to produce as many releases as possible. It is the ability to learn early, maintain technical integrity, and deliver changes at a sustainable rate. Under time pressure, a team may increase the frequency of meetings while allowing quality and architecture to decay. That team has become more *busy*, not necessarily more agile.
+
+The MUPS teaching case continues throughout. Assume that a university plans to offer tuition payment, receipt retrieval, and authorized refund requests. The team initially supports a single university but anticipates adding other institutions as separate tenants. It must coordinate student users, finance staff, security reviewers, a payment processor, and campus IT. Most requirements are discoverable through feedback; a small subset—transaction correctness, privacy, auditability, and money-handling invariants—must be treated as hard constraints from the beginning. These contrasting types of uncertainty make MUPS a useful lens for Agile and SaaS engineering.
+
+## Measurable learning outcomes
+
+After studying this chapter, learners should be able to:
+
+1. **Explain** empirical, iterative, and incremental software development and evaluate when Agile practices are appropriate.
+2. **Interpret** the four Agile Manifesto value statements and twelve principles without treating them as reasons to omit engineering controls.
+3. **Identify and apply** Scrum accountabilities, events, artifacts, and commitments in a realistic product setting.
+4. **Model** Kanban workflow, work-in-progress (WIP), throughput, work-item age, and cycle time; calculate and critique flow measures.
+5. **Compare** XP engineering practices and formulate a useful pair-programming and collective-ownership agreement.
+6. **Implement** a small feature using red–green–refactor TDD and demonstrate a working automated test suite.
+7. **Construct** a conceptual CI/CD pipeline with appropriate security, deployment, and recovery gates.
+8. **Create and prioritize** user stories with acceptance criteria, dependencies, and non-functional constraints.
+9. **Plan and assess** a Sprint or iteration using a realistic capacity forecast rather than treating story points as staff productivity.
+10. **Design** a basic multi-tenant SaaS boundary and analyze isolation, service economics, and operational responsibilities.
+11. **Defend** a context-sensitive choice among Scrum, Kanban, XP practices, and plan-driven governance.
+
+## Prerequisite knowledge and learning pathway
+
+Learners should understand the software life cycle and feedback loops in Chapter 3, basic object-oriented programming, automated unit testing, HTTP concepts, and database identifiers. The mathematics in this chapter uses arithmetic, simple averages, and elementary probability; optional extensions compare Little's Law with observational flow data and introduce unit economics. No familiarity with a particular commercial cloud platform is assumed. Undergraduate readers may initially focus on concepts, team practices, and the code laboratory; graduate readers should also examine statistical assumptions, product economics, threat boundaries, and the distinction between operational evidence and process theater.
+
+## 4.1 Agile software development principles
+
+**Agile software development** is a family of approaches that seek to handle change through short development cycles, frequent engagement with users and stakeholders, continuous technical feedback, and the ability to adapt a product plan in response to evidence. Agile is not one process. Some teams use Scrum to organize delivery and Kanban to manage flow; others borrow XP practices while working within externally mandated review milestones. The important engineering question is whether a team's chosen arrangement gives it more reliable information and safer opportunities to change course (Beck et al., 2001; Schwaber & Sutherland, 2020).
+
+Three ideas are central. First, **incremental delivery** adds usable capability to an existing baseline. Second, **iterative learning** revises decisions after observing intermediate results. Third, **empirical process control** makes assumptions testable and promotes decisions from inspection and adaptation. A team may incrementally release three payment methods while iteratively improving the accessibility of a checkout form based on real user tests. These are different dimensions: adding features is not the same as learning whether the features are valuable.
+
+In Agile work, uncertainty is managed rather than eliminated. *Requirement uncertainty* concerns what users need. *Technical uncertainty* concerns whether an architecture or integration will work. *Business uncertainty* concerns the value and cost of an outcome. *Operational uncertainty* concerns real traffic, failure patterns, and support. Each type suggests a different experiment. A clickable form may illuminate user understanding; a sandbox payment-provider integration may test technical feasibility; a staged feature launch may reveal operational behavior. A prototype that does not process real funds must not be represented as a validated transaction system.
+
+**Figure 4.1 — Empirical Agile loop connecting value hypotheses to verified outcomes**
+
+```mermaid
+flowchart LR
+    A[Frame value hypothesis] --> B[Select small increment]
+    B --> C[Design and implement]
+    C --> D[Verify and release safely]
+    D --> E[Observe user and service evidence]
+    E --> F{Hypothesis supported?}
+    F -->|Refine| A
+    F -->|Yes| G[Extend capability]
+    G --> A
+```
+
+A useful increment has both an **outcome claim** and an **engineering claim**. For example, “students can retrieve receipts without a support ticket” is an outcome claim; “receipt retrieval is authorized, logged, tested, and recoverable” is an engineering claim. Both must be evaluated. A faster cycle that ships incorrect receipts is not progress. Likewise, indefinitely delaying feedback while perfecting internal architecture risks investing in capabilities nobody values.
+
+Agile teams require foundations that are easy to overlook: accessible product decision-makers, an automated test baseline, clear source-control practices, deployable architecture, and a shared understanding of completion. Without these, shorter iterations merely expose the same defects more frequently. Teams should reserve attention for security, accessibility, privacy, performance, and maintenance from the start, rather than placing them in a final cleanup phase.
+
+The model has limitations. Short feedback loops are less useful if stakeholders cannot provide meaningful feedback, integrations cannot be safely exercised, or legal controls restrict experimentation. In those settings a hybrid process can combine iterative product discovery with formal assurance and decision gates. The appropriate measure of agility is **responsiveness supported by evidence**, not the number of ceremonies or the absence of documentation.
+
+## 4.2 Agile Manifesto and its values
+
+The Agile Manifesto emerged from discussions among software practitioners in 2001. It articulates four comparative preferences: people collaborating effectively over excessive process bureaucracy; functioning software over document production as an end in itself; close customer cooperation over adversarial contract interpretation; and responsiveness to learning over unthinking adherence to an obsolete plan. The manifesto explicitly acknowledges value on both sides of these comparisons; it does not abolish processes, documentation, contracts, or planning (Beck et al., 2001). Its companion twelve principles emphasize value delivery, welcoming change, frequent usable software, sustainable pace, technical excellence, simplicity, and reflection (Agile Manifesto authors, 2001).
+
+These principles are often misread as permission to skip difficult work. In a university payment system, *working software* must mean more than a polished demo. It must produce auditable transaction records, handle idempotent retries correctly, prevent unauthorized access, and provide reconciliation evidence. A well-designed specification, an architecture decision record, and a migration runbook may be essential contributors to that outcome. The relevant question is whether a document enables a meaningful decision or control, not whether its title sounds bureaucratic.
+
+**Table 4.1 — Interpreting Agile values without false dichotomies**
+
+| Agile emphasis | Complement that remains necessary | MUPS engineering interpretation |
+|---|---|---|
+| People and interaction | Repeatable process and tools | Finance, engineering, and support review discrepancies using a shared record |
+| Working software | Useful documentation | A receipt feature passes tests and has a maintained reconciliation specification |
+| Customer collaboration | Commercial and legal agreements | University stakeholders refine behavior within agreed financial constraints |
+| Responding to change | Planning | A Sprint goal changes only through a visible trade-off, not an invisible scope expansion |
+
+The twelve principles are interconnected. Frequent delivery creates evidence; sustainable pace enables people to act on that evidence; technical excellence makes future changes affordable; simplicity constrains unnecessary work; reflection improves the team's system of delivery. If one principle is overemphasized—such as maximizing release frequency—others may be damaged. A release stream that repeatedly causes payment outages violates the broader idea of delivery value.
+
+Consider a change request to make a refund button visible immediately after payment. Interviews may reveal that the finance team must distinguish *refund requested* from *refund approved* and that the payment provider requires settlement before some refunds are possible. An Agile interpretation is not “build the button this afternoon.” It is to work with the finance team to identify a safe, testable increment: perhaps first exposing refund eligibility with clear status messages, then adding controlled submission. The team responds to change while preserving essential domain rules.
+
+These values also require professional judgment. A product owner may ask a team to bypass access-control checks to meet a deadline; the team should explain the risk, propose safer sequencing, and document the decision. The Agile Manifesto is a guide to collaboration, not an exemption from ethical obligations or security engineering. This distinction will recur in Chapters 17, 22, and 24.
+
+## 4.3 Scrum framework
+
+**Scrum** is a lightweight framework for creating value through adaptive solutions to complex problems. The current official Scrum Guide available for this edition is the November 2020 guide (Schwaber & Sutherland, 2020). Scrum does not attempt to describe the whole software engineering discipline. It provides accountabilities, events, artifacts, and commitments that support transparency, inspection, and adaptation. A team still decides how to conduct architecture, research, coding, threat modeling, testing, and operations.
+
+A Scrum Team works toward a **Product Goal** and creates usable **Increments** within **Sprints** of one month or less. The *Product Backlog* is an ordered, evolving account of what is needed to improve the product. Sprint Planning establishes why the Sprint is valuable, what work is feasible, and how the selected work will be delivered. The Sprint Goal provides coherence; it is not simply a label for unrelated tickets. During the Sprint, the Developers adapt the Sprint Backlog, and the Daily Scrum provides an opportunity to inspect progress toward the Sprint Goal. At the Sprint Review the team and stakeholders inspect the outcome and possible future adaptations. The Sprint Retrospective examines how to improve quality and effectiveness.
+
+**Figure 4.2 — Scrum artifact and event relationships (original simplification)**
+
+```mermaid
+flowchart TB
+  PG[Product Goal] --> PB[Product Backlog]
+  PB --> SP[Sprint Planning]
+  SP --> SG[Sprint Goal + Sprint Backlog]
+  SG --> DEV[Development and Daily Scrum]
+  DEV --> INC[Verified usable Increment]
+  INC --> SR[Sprint Review: product adaptation]
+  INC --> RET[Sprint Retrospective: process adaptation]
+  SR --> PB
+  RET --> SP
+```
+
+The core theoretical advantage of Scrum is to constrain the interval between expectations and inspection. A team that expects a feature to solve a support problem can review a working increment with staff sooner than a team that waits for a full-year release. Yet the framework has no magical ability to make uncertain work predictable. Integration delays, unavailability of stakeholder representatives, untested dependencies, and unsafe architecture can defeat even meticulously timed Sprints.
+
+For MUPS, one Sprint Goal might be: “Enable an authenticated student to view a correctly authorized payment receipt that matches the finance ledger.” A set of tasks—receipt API, status mapping, screen accessibility, audit logging, and automated tests—contributes to one coherent outcome. Success should be judged against a meaningful Definition of Done and the Sprint Goal, not against the number of story points claimed. An unforeseen processor API defect may require renegotiation of scope while preserving honesty about what is actually usable.
+
+Scrum is often combined with other techniques. A Kanban visualization can illuminate blocked work; XP provides engineering disciplines; deployment automation supports incremental release; and governance controls document risky decisions. Conversely, Scrum may not be the best primary arrangement for a service-desk team with continuous interrupt-driven demand. Framework choice should follow context, which is why Section 4.15 provides a comparative decision process.
+
+## 4.4 Scrum roles, events, and artifacts
+
+The Scrum Guide describes three **accountabilities**, rather than a command hierarchy: **Product Owner**, **Scrum Master**, and **Developers**. The Product Owner is accountable for maximizing product value and effective Product Backlog management. The Scrum Master is accountable for establishing Scrum and helping improve the team's effectiveness. Developers are accountable for creating a usable Increment every Sprint, maintaining quality, adapting the plan, and holding one another accountable as professionals. Depending on their work, business analysts, testers, designers, and operational engineers may be Developers within the Scrum Team. Scrum does not require separate internal subteams to hand work through sequential silos (Schwaber & Sutherland, 2020).
+
+The five official Scrum events are the **Sprint** and the four events within it: **Sprint Planning**, **Daily Scrum**, **Sprint Review**, and **Sprint Retrospective**. Product Backlog refinement is an ongoing activity, not a separate formally prescribed fifth event inside the Sprint. A team may schedule refinement meetings, but it should not confuse its local practice with a new rule in the framework. The Sprint is a container for the other events and a period for creating value rather than an arbitrary reporting interval.
+
+**Table 4.2 — Scrum events, evidence, and failure patterns**
+
+| Event | Question to answer | Useful evidence | Failure pattern |
+|---|---|---|---|
+| Sprint Planning | Why this Sprint, what is feasible, how will it be done? | Coherent Sprint Goal and feasible plan | Tasks assigned without a common purpose |
+| Daily Scrum | How should Developers adapt toward the goal? | Updated coordination and impediments | Status report solely for a manager |
+| Sprint Review | What value and new information emerged? | Demonstrated Increment and stakeholder feedback | Slide-only presentation without inspection |
+| Sprint Retrospective | What will improve the way work is performed? | Concrete experiment with owner and measure | Repeated complaints without action |
+
+Scrum also specifies three artifacts and associated commitments. The **Product Backlog** commits to the **Product Goal**. The **Sprint Backlog** commits to the **Sprint Goal**. The **Increment** commits to a **Definition of Done**. The Definition of Done is a shared quality standard that an Increment must meet to be considered complete. An item can be coded but not done if, for instance, accessibility checks and authorization tests remain open. If organization-level standards exist, the team must meet them as a minimum.
+
+For MUPS, a defensible Definition of Done for student receipt retrieval might require a passing automated test suite, authorization and tenant-isolation checks, appropriate audit records, accessible error messages, review of database changes, documented rollback or remediation, and observation of the service after deployment. Different types of work can require additional risk-specific controls. The Definition of Done should not expand into a ceremonial spreadsheet whose items nobody validates. Its function is to prevent ambiguous claims about software quality.
+
+Scrum artifacts promote transparency only when they reflect reality. A burn-down chart can mislead if unfinished work is routinely declared complete at a boundary. A backlog becomes unreliable when one person's hidden priorities overrule the agreed ordering. A Sprint Review becomes theater when feedback cannot affect the roadmap. Teams should use artifacts as decision instruments, supported by working evidence, rather than as signs of compliance.
+
+A subtle distinction matters for delivery: **a usable Increment does not require immediate production release**, although frequent release may be desirable. A university may require finance approval before a payment-service change reaches live users. The team can still produce a verified Increment within the Sprint and release through an approved gate. Calling every delayed release “unagile” ignores the engineering and regulatory context.
+
+## 4.5 Kanban and workflow management
+
+**Kanban** addresses the movement of valuable work through a defined workflow. The May 2025 Kanban Guide focuses on defining and visualizing workflow, actively managing work items, controlling work in progress, and improving the flow of value (Kanban Guides, 2025). Unlike Scrum, Kanban does not require a particular Sprint cadence or specific Scrum accountabilities. It can serve product development, platform operations, defect management, or a component within a larger process. A visible board is useful, but Kanban is not simply a board with three columns.
+
+A **Definition of Workflow** identifies when items begin and finish, which states exist between those boundaries, how work moves between states, the WIP controls, and how performance is examined. A MUPS workflow could be *Ready → Build → Verify → Release*, with an explicit class of service for production incidents and a policy that sensitive changes require independent review. Without clear entry and exit rules, a board becomes a visual list rather than a controllable system.
+
+**Figure 4.3 — Kanban workflow with explicit WIP boundaries**
+
+```mermaid
+flowchart LR
+    A[Ready queue] --> B[Build | WIP 3]
+    B --> C[Verify | WIP 2]
+    C --> D[Release ready | WIP 2]
+    D --> E[Delivered]
+```
+
+The most useful flow measures include **WIP** (work started but unfinished), **throughput** (work items finished per time unit), **cycle time** (elapsed time between an item's start and finish), and **work-item age** (elapsed time since starting an unfinished item). Little's Law provides a long-run relationship under suitable stability conditions:
+
+**Equation 4.1 — Approximate long-run flow relationship**
+
+`L = λ × W`, where `L` is average number of items in the defined system, `λ` is long-run throughput in items per time unit, and `W` is average elapsed time within the same system boundary. This is not a universal prediction for a tiny, changing sample. It requires compatible measurement boundaries and a sufficiently stable system; batching, priority interruptions, or measurement mistakes can invalidate a naive application.
+
+Suppose the MUPS team completes, on average, **8 similarly scoped work items per week** and maintains an average of **6 started-but-unfinished items** over a reasonably stable observation window. The corresponding average cycle time is approximately `W = L/λ = 6/8 = 0.75 week`, or 3.75 working days on a five-day calendar, *if* the assumptions and boundaries hold. If the team doubles WIP but throughput remains unchanged, the relationship suggests a longer time in the system, not twice the delivery speed. The lesson is to manage flow and bottlenecks, not to push everyone to start more tasks.
+
+Kanban also makes interruption costs visible. If a production-payment incident blocks verification, the board can show which work items are aging, rather than concealing delay inside a Sprint average. Teams should define an explicit expedite policy: what qualifies, who decides, what existing work is paused, and what retrospective evidence will be collected. Expedite lanes without limits can erase the benefit of WIP control.
+
+**Table 4.3 — Kanban measures and common misinterpretations**
+
+| Measure | Useful interpretation | Caution |
+|---|---|---|
+| WIP | Concurrent work burden | Lower is not always better if the system starves |
+| Throughput | Observed completion rate | Counts can be gamed through item splitting |
+| Cycle time | Time from started to finished | Compare like boundaries and item classes |
+| Work-item age | Early warning of stuck items | Must be read with item context |
+| Service-level expectation | Probabilistic delivery forecast | Not a guarantee for each new item |
+
+A practical improvement experiment might set a verification-column WIP limit of two, record blocked time, and inspect whether observed cycle-time distribution becomes more predictable. This is an experiment rather than a universal optimization rule. The team must watch for unintended consequences, such as unrecorded work or pressure to skip tests. Kanban and Scrum can be combined, but teams should understand which decisions belong to each approach instead of creating a complicated hybrid with no clear constraints.
+
+## 4.6 Extreme Programming (XP)
+
+**Extreme Programming (XP)** places software craftsmanship alongside rapid feedback. Where Scrum chiefly supplies a coordination framework, XP supplies a mutually reinforcing collection of development practices: small releases, simple design, pair programming, collective code ownership, automated tests, continuous integration, refactoring, and close collaboration with the customer. This emphasis matters because a product can be organized into short Sprints while accumulating design defects so quickly that the cost of change rises with every iteration. XP attempts to keep the software itself adaptable (Agile Alliance, n.d.; Beck & Andres, 2004).
+
+The practices are stronger together than in isolation. Frequent integration reduces the distance between changes; automated tests make integration safer; small releases shorten the evidence cycle; refactoring prevents structural deterioration; and shared code ownership lowers dependence on one individual. A team that adopts only “small releases” but postpones tests may increase operational risk. Conversely, a large test suite that takes four hours to run can undermine the quick feedback that supports continuous integration. Engineering practice must be considered as a system.
+
+**Figure 4.4 — Reinforcing XP feedback practices**
+
+```mermaid
+flowchart LR
+    A[Small story] --> B[Test-first development]
+    B --> C[Simple implementation]
+    C --> D[Refactoring]
+    D --> E[Frequent integration]
+    E --> F[Feedback from running system]
+    F --> A
+```
+
+XP's idea of *simple design* is frequently misunderstood. It does not mean avoiding essential architectural thinking. It means solving the currently justified problem without building speculative generality. A university payment service should not create a complex cross-border tax engine before there is a demonstrated requirement; however, it should enforce atomic transaction rules, tenant boundaries, and authorized access immediately. Those constraints are not speculative—they are central to the problem's correctness.
+
+A practical XP sequence for MUPS might begin by expressing a small story: “As an authorized finance officer, I can see the current refundable amount of a settled payment.” The team identifies business examples, writes tests for positive and boundary conditions, implements the simplest rule, refactors duplicate validation into an isolated policy function, integrates the change, and demonstrates it to finance staff. Only after these feedback steps should the team generalize the rule to additional payment processors.
+
+Engineering practices should be adapted to risk. In a highly regulated service, the team may add mandatory independent change approval, evidence retention, and audit logs. In a new experimental product, it may use more prototypes and narrow deployment exposure. XP does not eliminate security review, change control, or model-based reasoning; it places frequent technical feedback inside the work. The strongest conceptual distinction is between *working quickly* and *maintaining the ability to change safely*. XP is concerned with the latter.
+
+## 4.7 Pair programming and collective ownership
+
+**Pair programming** involves two people collaborating on the same development task with a shared understanding of the goal. The familiar **driver–navigator** arrangement assigns one person the immediate editing task and the other the responsibility of examining reasoning, alternatives, tests, and design implications. They exchange roles to maintain participation and shared learning. Another useful style is an equal-partner conversation in which either engineer may propose a design and both evaluate the evidence. Working together is not productive merely because two names appear on a meeting invitation; attention, role clarity, and mutual respect matter.
+
+Pairing is particularly useful when an engineering decision has hidden risks, when unfamiliar technology is involved, or when knowledge transfer is valuable. For MUPS, engineers can pair on an idempotency mechanism to ensure that a repeated external callback does not create a second receipt or duplicate ledger entry. One engineer may inspect transaction semantics while the other checks authorization, error handling, and reproducible tests. The pair can surface a business ambiguity—whether “refunded” means requested, approved, or externally settled—before it becomes a production defect.
+
+Pair programming has costs. Two people may appear to spend twice the individual effort on an uncomplicated task, and pair sessions can be mentally demanding. The value must therefore be assessed using total engineering outcomes: defects prevented, review delay removed, design decisions clarified, skill transfer, and later maintenance effort. A sensible policy pairs intensely on high-risk or unfamiliar areas and may use individual implementation plus review for well-understood repetitive changes. It should also make remote collaboration accessible through shared editing tools, break schedules, and turn-taking.
+
+**Collective code ownership** means that a codebase is maintained as a shared team responsibility rather than as an unchallengeable personal territory. Team members may modify another area of the code when competent to do so and when appropriate tests, review, and governance are followed. Collective ownership requires a strong safety net: version control, code review or pairing, documented invariants, automated tests, and clear module boundaries. Without those controls, universal write access can spread defects rather than spread knowledge.
+
+**Table 4.4 — Individual and shared ownership practices**
+
+| Decision | Single-specialist dependency | Shared ownership with controls |
+|---|---|---|
+| Unplanned absence | Changes wait for one engineer | Another engineer can proceed using tests and design notes |
+| Quality of a change | Review may be delayed or shallow | Pairing and rotating reviewers expose assumptions |
+| Institutional memory | Knowledge remains implicit | Critical invariants are documented and executable |
+| Production approval | Personal judgment may dominate | Explicit approval and separation of duties remain in force |
+
+In a payments context, collective ownership must not be confused with granting every developer production database credentials. Ownership of the *code and design* can be collective while access to live funds, secrets, and deployments remains tightly controlled. Professional teams distribute understanding, not uncontrolled privilege. When engineers learn to articulate design contracts and business invariants clearly, pairing becomes both a teaching mechanism and a risk-reduction mechanism.
+
+**A workable pairing protocol.** Start with a single, explicit outcome and a failing test or observable problem. Agree how to navigate and when to swap roles. Pause periodically to articulate why an approach is safe and what alternatives were discarded. Capture significant decisions in code comments only when the intent cannot be expressed through design, and in architecture or domain notes when the decision spans components. End with independent test output and a brief knowledge-transfer summary rather than a vague assertion that the task “looks good.”
+
+## 4.8 Test-Driven Development (TDD)
+
+**Test-Driven Development** is a programming approach in which a developer selects a small behavior, writes an automated test that fails for the intended reason, implements enough code to make it pass, and then refactors while preserving the test result. The widely used shorthand **red–green–refactor** describes this cycle. The test is not merely a quality check added at the end; it helps express how a component should behave and constrains its interface (Fowler, 2023; Agile Alliance, n.d.). TDD can improve feedback and design clarity, but it does not independently prove security, performance, usability, or full business correctness.
+
+Consider a simplified financial rule for MUPS. A *settled* payment has a nonnegative amount in minor currency units (for example, cents). A refund request must be strictly positive, must not exceed the remaining refundable balance, and must be authorized before any real refund workflow begins. This chapter's code implements a **pure calculation** only; it does not call a payment gateway, move funds, or certify regulatory compliance. Separating that pure rule from external side effects makes an excellent TDD exercise.
+
+**Listing 4.1 — Pure refund-policy component, Python 3.11+**
+
+```python
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class Payment:
+    amount_minor: int
+    refunded_minor: int = 0
+    settled: bool = True
+
+
+def refundable_balance(payment: Payment) -> int:
+    if type(payment.amount_minor) is not int or type(payment.refunded_minor) is not int:
+        raise TypeError("amounts must be integer minor units")
+    if payment.amount_minor < 0 or not 0 <= payment.refunded_minor <= payment.amount_minor:
+        raise ValueError("invalid payment or refund ledger values")
+    return payment.amount_minor - payment.refunded_minor if payment.settled else 0
+
+
+def validate_refund(payment: Payment, requested_minor: int) -> int:
+    if type(requested_minor) is not int:
+        raise TypeError("refund request must be integer minor units")
+    if requested_minor <= 0:
+        raise ValueError("refund request must be positive")
+    if requested_minor > refundable_balance(payment):
+        raise ValueError("refund exceeds available settled balance")
+    return requested_minor
+```
+
+**Listing 4.2 — Executable tests for the refund-policy component**
+
+```python
+import unittest
+from refund_policy import Payment, refundable_balance, validate_refund
+
+
+class RefundPolicyTests(unittest.TestCase):
+    def test_partial_refund(self):
+        self.assertEqual(validate_refund(Payment(10000, 2000), 3000), 3000)
+
+    def test_reject_over_refund(self):
+        with self.assertRaises(ValueError):
+            validate_refund(Payment(10000, 9000), 1001)
+
+    def test_unsettled_payment_has_no_refundable_balance(self):
+        self.assertEqual(refundable_balance(Payment(10000, 0, False)), 0)
+
+    def test_reject_zero_request(self):
+        with self.assertRaises(ValueError):
+            validate_refund(Payment(10000), 0)
+
+    def test_reject_inconsistent_ledger(self):
+        with self.assertRaises(ValueError):
+            refundable_balance(Payment(1000, 1001))
+
+    def test_reject_boolean_amount(self):
+        with self.assertRaises(TypeError):
+            validate_refund(Payment(10000), True)
+
+
+if __name__ == "__main__":
+    unittest.main()
+```
+
+To run this example, save the first listing as `refund_policy.py` and the second as `test_refund_policy.py` in the same folder, then execute `python -m unittest -v`. Expected output is six passing tests. During a real TDD sequence, the team would introduce one failing test before the implementation and expand the solution in several small cycles; the complete listing above is the resulting demonstration artifact. **The executable demonstration is intentionally not a production payment implementation.** Authorization, idempotency, durable ledger updates, transaction isolation, fraud checks, audit evidence, and gateway settlement require independent engineering and verification.
+
+**Figure 4.5 — Red–green–refactor TDD cycle**
+
+```mermaid
+flowchart LR
+    A[Specify next behavioral example] --> B[RED: write failing test]
+    B --> C[GREEN: minimal code passes]
+    C --> D[REFACTOR: improve structure]
+    D --> E[Run whole suite]
+    E --> A
+```
+
+Several technical decisions deserve scrutiny. **Integer minor units** avoid many binary floating-point surprises, although currency-specific precision and conversions still require domain policy. **Dataclass immutability** protects the simple value object's fields from accidental in-place changes, but it does not provide concurrency control in a database. **Type checks** distinguish integers from Boolean values because Python's `bool` is a subclass of `int`; the choice is deliberate for money fields. **Error signaling** uses typed exceptions rather than silently truncating or accepting invalid values. These design choices arise naturally when tests demand precise boundaries.
+
+A meaningful TDD discussion also includes what the tests do not show. They do not cover simultaneous refunds, a disconnected payment processor, lost acknowledgments, unauthorized callers, persistence failures, or cross-tenant access. These risks motivate integration, security, contract, and operational testing. The *absence of observed failures in six tests* is not evidence that those other scenarios are safe. TDD works best as one element in a layered verification system.
+
+## 4.9 Continuous Integration and Continuous Delivery
+
+**Continuous Integration (CI)** is the practice of integrating changes into a shared mainline frequently while using automated builds and tests to expose incompatibility early. **Continuous Delivery (CD)** keeps a change in a releasable condition, with deployment to production remaining a deliberate decision. **Continuous Deployment** automates production release for changes that pass approved gates. These terms should not be treated as synonyms. Teams can use CI without adopting automated production deployment, and a regulated SaaS provider may operate continuous delivery with controlled production approvals (Fowler, 2023).
+
+A reliable CI pipeline begins with version-controlled source and repeatable dependency resolution. When a change is proposed, the pipeline may run formatting, static analysis, unit tests, dependency checks, security tests, package generation, and deployment tests in an isolated environment. The goal is not an impressive sequence of status icons; it is rapid, credible evidence that the change can be integrated. If tests are flaky, slow, or routinely ignored, engineers lose trust in the pipeline and the mainline becomes unstable.
+
+**Figure 4.6 — Example SaaS CI/CD path with explicit production gate**
+
+```mermaid
+flowchart LR
+    A[Commit] --> B[Build + unit tests]
+    B --> C[Static and dependency analysis]
+    C --> D[Integration + contract tests]
+    D --> E[Signed releasable artifact]
+    E --> F{Release authorization}
+    F -->|Approve| G[Canary deployment]
+    G --> H[Observe SLO and rollback signal]
+    F -->|Defer| I[Retain verified artifact]
+```
+
+A strong pipeline also addresses **software supply-chain integrity**. Build credentials should be narrowly scoped, secrets should be managed outside source code, artifacts should be traceable to source revisions, and third-party dependencies should be evaluated for vulnerabilities and provenance. NIST's Secure Software Development Framework (SSDF) provides a useful nonprescriptive set of secure development practices that can be integrated into different life cycles (NIST, 2022). Passing a vulnerability scanner cannot guarantee security; it is one piece of evidence among design review, threat modeling, code review, and monitoring.
+
+For MUPS, releasing a receipt change may follow this path: automated verification of receipt mapping, authorized test access to an isolated staging tenant, a rollback-compatible database migration, and a production canary for internal staff. The team observes application errors and ledger-reconciliation signals before widening exposure. Some migrations are not safely reversible; in those cases an **expand–migrate–contract** strategy or forward remediation plan may be more appropriate than a simple rollback. Deployment strategy must be matched to the kind of change.
+
+**Table 4.5 — CI/CD controls and the question each must answer**
+
+| Control | Engineering question | Example failure it prevents or detects |
+|---|---|---|
+| Reproducible build | Can the same source produce a traceable artifact? | Unreviewed binary introduced after tests |
+| Unit and integration tests | Is the change compatible with known contracts? | Receipt status mismatch |
+| Static / dependency checks | Are known classes of issues visible? | Vulnerable or disallowed dependency |
+| Secrets protection | Are credentials kept outside source and logs? | Credential disclosure |
+| Deployment approval | Is change authority recorded? | Unapproved financial workflow change |
+| Canary and observability | Is the live outcome acceptable? | Error spike hidden until all users are affected |
+| Recovery design | What happens if the change fails? | Data migration blocks restoration |
+
+One research-informed perspective is to observe both **delivery capability** and **service stability**, rather than treating deployment frequency as a standalone goal. DORA research has evolved its software-delivery measures over time; practitioners should use the definitions appropriate to their reporting period and avoid changing numerator or denominator without annotation (DORA, 2026). For education, simple measures such as change lead time, recovery time, and deployment-related incidents can illustrate the trade-off, but cross-team comparisons without context are generally uninformative.
+
+## 4.10 Lean software development
+
+**Lean software development** adapts reasoning about flow, waste, learning, and quality to the creation of software. Physical manufacturing and knowledge work differ: an idea can become more valuable when requirements are discovered, and a product's architecture may be reorganized after learning. The transferable insight is not that every software task resembles an assembly operation. It is that delays, handoffs, excess inventory of unfinished work, rework, and unnecessary complexity can prevent a team from delivering value.
+
+Lean thinking asks teams to identify value from the user's perspective, examine the system that produces it, reduce avoidable waiting and rework, maintain quality at each step, and improve continuously. A long approval queue may be a greater delay than code implementation; however, removing an approval without replacing its safety function is dangerous. The right intervention may be to automate evidence collection and clarify approval criteria, rather than to eliminate review.
+
+In MUPS, suppose an ordinary receipt change takes two days of engineering work but spends nine days waiting in queues and four days waiting for an integration environment. The raw *touch time* is not the same as elapsed delivery time. If a thirteen-day delay is mostly waiting, pressuring developers to type faster will not address the primary constraint. The team can experiment with self-service test environments, preapproved safe change classes, and early interface testing while preserving required security controls.
+
+**Equation 4.2 — Illustrative process cycle efficiency**
+
+`PCE = value-adding time / total elapsed lead time × 100%`. If a work item needs `2` days of direct value-creating work in a `15`-day elapsed window, the illustrative process cycle efficiency is `2/15 × 100% ≈ 13.3%`. This ratio can stimulate investigation, but definitions of value-added time are judgment-dependent; it is not an objective measure of employee worth or software quality.
+
+**Figure 4.7 — Lean value stream with measurable waits**
+
+```mermaid
+flowchart LR
+   A[Requested] -->|queue 4d| B[Analyze 0.5d]
+   B -->|queue 5d| C[Build 1d]
+   C -->|queue 4d| D[Verify 0.5d]
+   D --> E[Delivered]
+```
+
+A balanced Lean intervention uses several feedback signals. Shorter queues are beneficial only if defects, security exposure, and support demand do not rise. Small batches can reduce integration risk and make failure diagnosis easier; however, systems that incur high fixed certification cost may require deliberately grouped releases. Limiting WIP can improve concentration, but if a rare specialist becomes idle because a dependency is blocked, local utilization may decrease while overall completion speed improves. Optimizing one individual's busyness is not the same as optimizing the system.
+
+Lean complements Agile principles through explicit attention to the **whole value stream**, from idea to validated user outcome. It complements Kanban by explaining why flow matters and XP by emphasizing building quality into the work. A Lean improvement project should define a baseline, change one or a few controlled variables, examine distribution rather than one fortunate sample, and document whether unintended effects occurred. This prepares students for the applied laboratory at the end of this chapter.
+
+## 4.11 Agile requirements and user stories
+
+Agile requirements engineering does not mean replacing requirements analysis with brief sentences on virtual cards. Requirements remain descriptions of stakeholder needs, system behavior, constraints, and quality expectations. An Agile team often records small units of planned value as **user stories**, but those stories are conversation prompts whose meaning is refined through examples, analysis, models, and acceptance tests. A story that merely says “add a refund page” is not enough information to prevent a payment error. Chapters 5–7 develop more systematic elicitation, modeling, specification, and validation techniques; this section emphasizes the relationship between those techniques and iterative delivery.
+
+A common story structure is: **As a [role], I want [capability], so that [purpose].** The purpose is useful because it gives the team an outcome against which to evaluate alternatives. For MUPS: “As a student, I want to download a payment receipt, so that I can submit it for reimbursement.” That formulation reveals the role and motivation but not the complete domain rules. The team still needs acceptance criteria for authentication, institution tenancy, payment status, accessibility, export format, and audit events.
+
+**Table 4.6 — From user story to verifiable acceptance conditions**
+
+| Requirement element | Example for student receipt access |
+|---|---|
+| Story | Student retrieves a receipt for their own settled payment |
+| Positive example | Authorized owner retrieves matching receipt with correct amount |
+| Negative example | Different student receives 403 or equivalent authorized denial |
+| Tenant constraint | Student from institution A cannot see institution B data |
+| Business rule | Receipt is marked final only after relevant settlement condition |
+| Quality condition | Accessible controls and useful error guidance |
+| Audit evidence | Receipt access logged without leaking payment secrets |
+
+A useful small story is *independent enough to plan, negotiable in implementation detail, valuable to a stakeholder, estimable with reasonable effort, small enough to be verified in the intended iteration, and testable*. These are practical heuristics, not a substitute for domain analysis. Larger “epics” can be divided vertically along observable user outcomes rather than horizontally into isolated database, API, and user-interface tasks. A horizontal team task may be necessary internally, but calling the database table itself “finished value” is misleading if the user still cannot achieve the goal.
+
+**Figure 4.8 — Vertical slicing across SaaS layers**
+
+```mermaid
+flowchart TB
+    A[Student goal: retrieve receipt] --> B[Accessible web screen]
+    B --> C[Authenticated API]
+    C --> D[Tenant-aware query]
+    D --> E[Verified payment ledger]
+    E --> F[Audited user outcome]
+```
+
+A **product backlog** contains more than feature stories. It may include security remediation, resilience experiments, performance investigations, schema migration, accessibility fixes, and debt reduction. The Product Owner can order work based on expected value and risk, while engineers provide evidence about technical dependencies and acceptable controls. A financial rule with a high consequence of failure may deserve attention despite offering no immediately visible new feature. Such items should be explained in terms of risk reduced or capability enabled rather than hidden as discretionary technical chores.
+
+Requirements traceability remains useful in an Agile setting. The team can link high-risk requirements to automated tests, threat models, architecture decisions, release controls, and operational metrics. Traceability need not imply a large standalone spreadsheet if tools can capture durable links. For example, the “no cross-tenant receipt access” requirement can be connected to an authorization policy, integration tests, query filtering rules, and a monitoring alert. These links help later maintainers evaluate a change's potential impact.
+
+## 4.12 Iterative planning and sprint management
+
+An iteration plan is a forecast informed by capacity, technical dependencies, goals, and uncertainty—not a promise that every backlog item will be completed exactly as initially estimated. In Scrum, Sprint Planning produces a Sprint Goal and Sprint Backlog, and Developers adapt that plan as they learn. The Product Owner remains accountable for ordering the Product Backlog, but collaboration is essential to judge feasibility. The forecast must include integration, testing, review, and operational readiness instead of assuming that coding consumes the entire interval (Schwaber & Sutherland, 2020).
+
+**Velocity** is a descriptive measure of the amount of estimated work a team has completed in prior iterations under a consistent estimation scheme. Story points are relative local estimates, not scientific units of engineering output. They should never be converted directly into employee performance rankings, salaries, or comparisons across unrelated teams. A team that inflates point values can appear faster without delivering more value. Observed cycle time and delivery distributions may be useful complementary evidence, especially when work items are reasonably comparable.
+
+A simple capacity exercise illustrates useful forecasting. Suppose a six-person team has ten working days in a Sprint, but members average 65% availability for the planned product work after support, leave, collaboration, and other obligations. Illustrative capacity is `6 × 10 × 0.65 = 39 person-days` of time, **not** 39 interchangeable days of completed capability. Skills differ, dependencies matter, and tasks involve coordination. For forecast purposes, the team may reserve a further ten percent for unpredictable production incidents; however, that reserve is a management assumption that must be revised using observed interruptions, not a universal rule.
+
+**Equation 4.3 — Illustrative capacity forecast**
+
+`C = Σ(i=1..n) (d_i × a_i)`, where `C` is estimated productive person-day capacity, `d_i` is the scheduled workdays for team member `i`, and `a_i` is the estimated fraction available for the defined work. This model does not represent parallelization loss, skill matching, or probability of disruption; those limitations must be examined separately.
+
+**Table 4.7 — Example MUPS Sprint plan**
+
+| Candidate increment | User / risk outcome | Estimate | Essential dependency |
+|---|---|---:|---|
+| Read-only receipt retrieval | Reduce support demand safely | 8 local points | Tenant authorization policy |
+| Accessible status messages | Improve error recovery | 5 local points | Design and user feedback |
+| Reconciliation diagnostic | Detect ledger mismatch | 8 local points | Finance data contract |
+| Refund request approval | Reduce finance manual work | 13 local points | Provider-state rules and audit design |
+
+Suppose the team's recent Sprint completion is approximately 18–23 local points, and the first three items total 21 points. That may be a reasonable *conversation starter* for selection; it is not enough to guarantee success. The product goal might prioritize the first two receipt-related capabilities, with the reconciliation diagnostic chosen if dependencies and capacity permit. The refund approval flow has more domain uncertainty and should probably be decomposed into an investigation or thin, safe increment rather than pulled in merely to maximize points.
+
+Effective Sprint management distinguishes impediments from ordinary complexity. A blocked gateway sandbox is an external impediment; discovering a hard authorization case is important engineering learning. Daily coordination should make both visible and adapt the plan without using shame or artificial urgency to suppress bad news. At the review, the team should show an actual usable increment with the relevant controls; at the retrospective, it should select one or two specific process experiments, assign responsibilities, and collect evidence in the next cycle.
+
+## 4.13 Engineering Software as a Service (ESaaS) principles
+
+**Engineering Software as a Service (ESaaS)** brings iterative software engineering to an operationally delivered product whose capabilities are accessed over a network. Fox and Patterson's *Engineering Software as a Service* integrates Agile practices with service architecture, automated testing, cloud delivery, and end-user feedback (Fox & Patterson, 2014). In contrast to a shipped package that a customer installs and controls, SaaS providers operate an evolving service, often using a shared technical platform to serve multiple subscribing organizations. The boundary between development and operations becomes a core product-design concern.
+
+A SaaS product must be designed for **evolution in place**. Data may outlive application releases, customers may run long-lived integrations, and a rolling deployment may briefly expose old and new software versions simultaneously. Therefore, changes need compatibility strategies, safe data migration, API contracts, observability, and recovery planning. A feature that works in a local developer environment but fails under multi-tenant concurrency is not a finished SaaS feature.
+
+**Figure 4.9 — SaaS engineering as a feedback and operation system**
+
+```mermaid
+flowchart TB
+    A[Product discovery] --> B[Small verified change]
+    B --> C[Release and deployment controls]
+    C --> D[Multi-tenant runtime]
+    D --> E[Monitoring + user feedback]
+    E --> A
+    D --> F[Incident response + recovery]
+    F --> A
+```
+
+A SaaS application also involves distinct layers of correctness. **Functional correctness** asks whether a user can perform an authorized task. **Tenant isolation** asks whether one customer's data and workloads are protected from another's. **Operational reliability** asks whether the service meets reasonable expectations during deployment, failure, and recovery. **Economic sustainability** asks whether cost of operating the service remains compatible with its value and revenue model. Engineering methods should produce evidence about all four.
+
+For MUPS, moving from one university to several institutions changes important assumptions. A student identifier may no longer be globally unique. Institution-specific terms may affect receipt format and retention period. Payment providers may differ, so a provider abstraction needs an explicit contract instead of scattered conditional statements. A tenant-aware audit trail must preserve institutional boundaries while remaining usable by approved support personnel. These are architectural and domain-design issues, not merely operational configuration.
+
+Teams can build SaaS incrementally without implementing every enterprise feature from day one. The right sequence starts with nonnegotiable boundaries (authorization, transaction integrity, secrets management, recoverability), then adds capabilities based on evidence (billing complexity, tenant-specific configuration, elasticity, advanced observability). The danger lies in either extreme: premature distributed-system complexity or reckless single-tenant assumptions embedded throughout the database model. The engineering task is to identify which decisions are cheap to change later and which are expensive or unsafe to postpone.
+
+## 4.14 SaaS business and technical models
+
+SaaS business models can charge per user, per institution, per usage event, or through negotiated subscription tiers. A provider's business model shapes technical decisions: metering must be accurate, entitlement checks must be secure, account suspension should preserve legally required records, and cost allocation should be transparent enough for pricing decisions. Students should avoid reducing SaaS economics to a dashboard of sign-ups; revenue quality, retention, support cost, compliance burden, and customer trust also matter.
+
+A basic **unit economics** model begins with revenue and the variable cost to serve a customer. Suppose a hypothetical university account pays `$1,200/month` and its attributable hosting, support, processing, and operational variable costs are `$330/month`. The illustrative **contribution margin** is `(1,200−330)/1,200 = 72.5%`. This excludes fixed engineering, research, taxes, customer acquisition, and overhead; it is not the provider's net profit. A platform that lowers unit cost by using shared resources must still enforce tenant data isolation and fair resource allocation.
+
+**Equation 4.4 — Simplified SaaS contribution margin**
+
+`CM = (R − VC) / R × 100%`, where `R` is recognized revenue in the period and `VC` is variable cost allocated to the same period. Cost allocation assumptions and treatment of payment-processing fees should be stated. The equation is informative for comparative scenarios but is not a complete accounting model.
+
+Architecturally, common multi-tenant approaches include **shared infrastructure with shared database tables**, **shared infrastructure with separate schemas**, and **separate databases or instances for selected tenants**. Shared tables may use a `tenant_id` discriminator in every relevant record and must enforce authorization in queries and access-control layers; separate databases provide stronger logical boundaries at higher operational cost. None of these patterns automatically guarantees isolation. Credentials, caches, queues, logs, backups, analytics pipelines, and administrative tooling can all cross tenant boundaries if designed carelessly (Google Cloud, n.d.).
+
+**Table 4.8 — Simplified SaaS tenancy trade-offs**
+
+| Pattern | Isolation opportunities | Operational advantages | Risks and costs |
+|---|---|---|---|
+| Shared tables | Row-level controls and tenant-aware access | Efficient resource sharing | Missing tenant predicate can expose data |
+| Separate schemas | Schema-level separation in one database | Moderate customization possible | Migrations and credentials can become complex |
+| Separate databases | Stronger logical data separation | Individual backup and scaling options | More provisioning, migrations, and monitoring |
+| Separate deployments | Maximum tailoring of workload environment | Customer-specific requirements | Higher fixed cost and operational divergence |
+
+Other essential SaaS concerns include **service-level objectives (SLOs)**, **resilience**, **data lifecycle**, **tenant onboarding and offboarding**, **key management**, **metering**, **audit evidence**, and **shared-resource fairness**. A subscription system may measure active seats for billing while simultaneously protecting personally identifying information. An error budget can guide release risk, but an organization must decide which user-facing performance indicators matter before calculating it. Chapters 17 and 22 provide deeper treatments of security, dependability, and production engineering.
+
+The MUPS platform could begin with a single deployable application that enforces tenant-aware boundaries and uses a reliable transactional database. Introducing microservices solely because multiple universities will subscribe is not justified. Independent scaling and organizational ownership may later support partitioning, but every service split adds network failure modes, contract versioning, tracing requirements, and distributed-data decisions. SaaS quality emerges from explicit constraints, not from a particular fashionable architecture.
+
+## 4.15 Agile engineering versus traditional development
+
+The phrase **traditional development** can refer to plan-driven lifecycles, formal stage gates, document-intensive contracting, or merely an organization's historical way of working. It should not be used as a synonym for poor engineering. Likewise, **Agile** should not be used as a synonym for modernity or quality. These approaches solve different kinds of uncertainty. A plan-driven arrangement can be valuable where requirements are stable and evidence obligations are fixed; an Agile arrangement is often valuable where user needs and technical solutions evolve through feedback; a hybrid may be suitable where both conditions coexist.
+
+**Table 4.9 — Context-sensitive process comparison**
+
+| Dimension | More plan-driven emphasis | More iterative Agile emphasis | Combined approach |
+|---|---|---|---|
+| Requirements | Baseline and controlled changes | Progressive discovery and prioritization | Baseline critical invariants, iterate user experience |
+| Validation | Formal review and acceptance gates | Frequent stakeholder inspection | Continuous tests plus required formal approval |
+| Architecture | More up-front system decisions | Evolving design supported by refactoring | Up-front high-risk boundaries, adaptive low-risk details |
+| Release | Scheduled milestone delivery | Small potentially frequent releases | Frequent verified increments with release authorization |
+| Measurement | Compliance and milestone evidence | Outcome, flow, and quality feedback | Both, interpreted in context |
+| Principal risk | Late discovery of wrong assumptions | Technical debt from insufficient discipline | Bureaucracy or confusion if interfaces are unclear |
+
+A structured decision method begins with explicit constraints rather than preference for an acronym. Ask: How costly is an incorrect requirement? How quickly can stakeholders provide meaningful feedback? How reversible are architectural decisions? Does the system require formal safety or financial assurance? Can a verified increment be deployed safely? What coordination mechanisms does the team already practice effectively? Different answers should lead to different processes, not to a universal score declaring one approach best.
+
+For MUPS, a reasonable hybrid could use Scrum for planned student and finance capability increments, Kanban for production incident response and operational changes, XP techniques for high-risk policy code, and formal approval for live financial changes. The team may discover user-interface requirements iteratively, while treating ledger integrity, authorization, and institutional privacy as baselined invariants. Architecture decisions are recorded when difficult to reverse; less consequential design is refined as evidence emerges.
+
+A final challenge is **organizational imitation**. Teams sometimes adopt Scrum event names but retain command-and-control task assignments, no empowered Product Owner, late testing, and no ability to change priorities. Such teams may have changed vocabulary without changing the underlying feedback system. A disciplined transition begins with a baseline observation of defects, blocked work, support burden, deployment capability, and stakeholder satisfaction. The team introduces a limited set of practices and evaluates whether these measures improve without causing harm elsewhere. The aim is not to become “100% Agile”; it is to become a more competent, transparent, adaptive engineering organization.
+
+## Integrated industry case study — Meridian University Payments Service
+
+**Case classification:** Entirely hypothetical educational case. No data, team, service levels, or outcomes described here are reported observations from a real institution.
+
+### The situation and initial constraint
+
+Meridian University had a legacy payment portal with poorly explained transaction states and frequent support calls about missing receipts. The university hired a fictional six-person interdisciplinary team to introduce a new receipt capability while preserving financial correctness, accessibility, and approved data retention. The payment provider offered a sandbox, but it occasionally returned an acknowledgment after a simulated timeout. Finance officers controlled refund policies, campus IT controlled identity integration, and the student support office understood the user complaints. The institution was contemplating a future multi-university SaaS offering.
+
+The initial temptation was to build a large “student finance experience” containing payment methods, discounts, refunds, receipts, dispute management, and institution dashboards in one coordinated release. That plan mixed high-confidence and low-confidence assumptions. The team instead identified a first **Product Goal**: “Students can reliably retrieve authorized receipts without manual intervention.” The team separately baselined core constraints: correct payment-to-receipt mapping, institutional isolation, transparent status labels, accessibility, and auditability. Those constraints were not downgraded because the interface was still evolving.
+
+### Delivery strategy
+
+The team adopted Scrum for its planned product increments, used a Kanban view for interrupts and blocked integration items, and applied XP practices to the receipt-rule module. A Product Owner worked with student services and finance staff to order the backlog. The Sprint Goal for a selected two-week iteration was to demonstrate verified retrieval of a settled receipt under the student's own identity. The team developed a thin vertical slice across UI, API, access control, and ledger query rather than completing an entire database subsystem before seeking user feedback.
+
+The **Definition of Done** included ordinary tests, cross-tenant denial tests, access logs, secure handling of configuration secrets, a documented migration approach, and an accessible user error state. The team treated provider sandbox ambiguity as a technical uncertainty; it built a contract test with replayed responses and used an explicit pending state rather than incorrectly displaying an unverified settlement as final. In this case, “move fast” meant learning which payment states were safe to expose, not suppressing inconvenient states.
+
+### Quantitative comparison exercise
+
+The hypothetical team's observed baseline WIP for product requests was nine items and throughput was six items per week over a stable period. Under consistent definitions, Little's Law suggests average time in the defined workflow of `9/6 = 1.5 weeks`. After introducing explicit limits and resolving a verification bottleneck, suppose a later stable period shows WIP of six and throughput of seven items per week. The corresponding relationship is `6/7 ≈ 0.86 week`. These calculations illustrate possible improved flow; they do **not** establish a causal improvement without examining demand, item sizes, staffing, and measurement changes. A university research report should present the full distributions, uncertainty, and threats to validity.
+
+For the SaaS extension, the team considered shared tables with tenant identifiers, separate schemas, and separate databases. It chose a hypothetical shared-database architecture for the teaching exercise only after stating stringent query authorization and tenant-boundary tests. A security reviewer noted that application-layer filtering alone would be inadequate evidence: queries, cache keys, background jobs, exports, analytics, and administrative functions must all preserve tenant context. The architecture decision record therefore listed residual risks, alternatives, and conditions that would justify future isolation changes.
+
+### Lessons for engineering judgment
+
+This case demonstrates that Agile and SaaS are related but distinct. Agile practices helped the team discover user needs and shorten feedback intervals. XP and CI helped preserve design and regression evidence. SaaS thinking forced the team to address ongoing operation and tenant boundaries. Formal financial controls were retained. The useful outcome was not simply a receipt page or a better ticket board but a system of delivery that connected stakeholder value with credible technical and operational evidence.
+
+## Laboratory 4A — TDD, pair programming, and a controlled CI pipeline
+
+**Purpose.** Demonstrate test-first development, readable design, peer learning, and automated evidence for a small financial-domain calculation without performing real money movement. **Recommended duration:** 3–4 supervised laboratory hours. **Prerequisites:** Python 3.11+, Git, a working local terminal, and standard-library `unittest`.
+
+**Initial materials.** Create a repository containing `refund_policy.py` and `test_refund_policy.py`. Begin with a deliberately failing test for a valid partial refund. Implement the simplest code that passes, then add the nonpositive, over-refund, unsettled, inconsistent-ledger, and Boolean-as-integer cases. Commit the test before its implementation to make the test-first sequence visible in the change history, or preserve dated development notes if the institution discourages intentionally broken commits on its mainline.
+
+**Procedure.** (1) In pairs, identify the invariant `0 ≤ refunded_minor ≤ amount_minor` and the precondition `requested_minor > 0`. (2) Write the first failing unit test and record why it fails. (3) Implement the rule and run all tests. (4) Switch driver and navigator. (5) Refactor only after the tests are green. (6) Add one new negative test based on a risk the partner identified. (7) Configure an automated workflow to run `python -m unittest -v` on each proposed change. (8) Review logs for secrets and ensure the workflow has no production credentials. (9) Write a short review describing which concerns are beyond this component's scope.
+
+**Deliverables.** A version-controlled repository; a reproducible test command; at least six behavior-focused tests; documented red/green evidence; a pair-programming role log; and a one-page engineering note on external payment gateway, authorization, concurrency, and persistence requirements. Students should not hardcode or submit real cardholder information. The evaluator should execute tests in an isolated environment and inspect the evidence rather than relying solely on screenshots.
+
+**Rubric — 20 points.** Correct domain invariants (4); meaningful failing-test progression (4); automated tests and reproducibility (4); clean boundaries and error handling (3); pair collaboration evidence (2); thoughtful scope and security analysis (3). A passing unit suite alone cannot earn full marks if the domain assumptions are invalid.
+
+## Laboratory 4B — Flow, iteration planning, and SaaS decisions
+
+**Purpose.** Compare observed workflow performance with forecast assumptions and defend a safe multi-tenant delivery plan. **Recommended duration:** 2–3 classroom hours plus a written assignment. **Dataset:** A synthetic record of ten work items that were started and completed over a two-week interval. Students may create their own plausible dataset but must mark it as simulated.
+
+Record each item's start day, finish day, work category, blocked time, and whether the item met the Definition of Done. Compute cycle time per completed item and average throughput for the measurement window. Calculate approximate long-run cycle time from average WIP and throughput, then explain why a short and nonstationary dataset may not agree with Little's Law. Prepare two plausible policy experiments, such as a WIP cap for verification and an explicit expedite policy, and predict which measurements would reveal whether they helped or harmed the service.
+
+For the SaaS design exercise, define one tenant boundary, a receipt-access authorization rule, a high-risk operational change, and an economic assumption. Compare shared tables, separate schemas, and separate databases in an architecture decision record. Include at least one negative cross-tenant test and a deployment recovery plan. Write a proposed Sprint Goal and a set of vertically sliced stories with acceptance criteria, then explain which items should be handled in a separate interrupt-driven flow.
+
+**Rubric — 20 points.** Accurate flow calculations with boundary definitions (5); interpretation of data limitations (4); viable workflow policy and controlled experiment (3); tenancy threat analysis and decision reasoning (4); coherent Sprint plan and traceability (4). Reward arguments supported by evidence, not particular methodology labels.
+
+## Chapter summary and conceptual synthesis
+
+Agile development is an approach to reducing product and technical uncertainty through verified increments, collaboration, and adaptation. The Agile Manifesto values are comparative preferences, not permission to omit documentation, planning, testing, or governance. Scrum defines a small set of accountabilities, artifacts, commitments, and events; Kanban emphasizes workflow definition and flow measurement. XP provides technical practices that make frequent change safer, while TDD turns behavior examples into rapid executable feedback. CI/CD can make integration and deployment repeatable, but release authorization, monitoring, and recovery remain essential. Lean reasoning directs attention toward waiting, rework, and the complete value stream rather than isolated utilization figures. In SaaS engineering, the product's operation, tenant isolation, compatibility, service economics, and incident response are inseparable from development. A competent team deliberately combines practices according to uncertainty and consequence, then evaluates outcomes using both product and engineering evidence.
+
+## Review and assessment questions
+
+**Multiple choice (select the best answer).**
+
+**Q4.1.** Which statement best distinguishes iterative learning from incremental delivery? A) Iteration means no testing; B) iteration revises understanding, while increments add capability; C) they are exact synonyms; D) increments require a cloud platform.
+
+**Q4.2.** Which is an official Scrum accountability? A) Project manager; B) system analyst; C) Product Owner; D) release auditor.
+
+**Q4.3.** Which set correctly identifies a Scrum artifact and its commitment? A) Product Backlog—Definition of Done; B) Sprint Backlog—Sprint Goal; C) Increment—Product Goal; D) Daily Scrum—Sprint Goal.
+
+**Q4.4.** Which is *not* one of the four formal events inside a Sprint? A) Daily Scrum; B) Sprint Review; C) Sprint Retrospective; D) Product Backlog refinement.
+
+**Q4.5.** In Kanban, work-item age measures: A) time since a started item began and remains unfinished; B) years since a project launched; C) the time since the item finished; D) team seniority.
+
+**Q4.6.** The most defensible interpretation of story points is: A) individual productivity; B) universal hours; C) local relative estimation used for forecasting and discussion; D) proof that software is correct.
+
+**Q4.7.** In red–green–refactor, “green” means: A) all production risks are eliminated; B) the selected automated tests pass; C) architecture is perfect; D) a customer has paid.
+
+**Q4.8.** Which statement best distinguishes continuous delivery from continuous deployment? A) They are identical; B) delivery keeps software releasable, deployment automates approved production release; C) delivery never tests code; D) deployment never needs monitoring.
+
+**Q4.9.** A shared-database SaaS implementation with `tenant_id` columns is safe when: A) every table has an index; B) a developer promises not to forget tenant filters; C) authorization and isolation are designed and tested throughout paths, caches, jobs, and administration; D) tenants receive different colors.
+
+**Q4.10.** Which describes a sound hybrid strategy for a financial application? A) Abandon finance controls because Scrum is used; B) only release after one annual review; C) iterate user-facing capabilities while preserving financial invariants and risk-based approvals; D) hide operational defects to preserve velocity.
+
+**Short-answer and analytical questions.**
+
+**Q4.11.** Explain why frequent release does not, by itself, establish agility. Give two distinct quality signals.
+
+**Q4.12.** Describe the differences among Product Goal, Sprint Goal, and Definition of Done, using a single MUPS scenario.
+
+**Q4.13.** Design an explicit Kanban workflow for production incidents. State entry and exit boundaries, two policies, and three measurements.
+
+**Q4.14.** Describe two benefits and two limitations of pair programming, and identify a task in which you would not make pairing mandatory.
+
+**Q4.15.** Write a vertically sliced user story and at least four acceptance criteria for authorized payment receipt retrieval, including one negative authorization test.
+
+**Q4.16.** Explain why a passing TDD unit suite cannot verify the security of a live payment service. Specify three missing test categories.
+
+**Q4.17.** Describe the difference between CI, continuous delivery, and continuous deployment. Give one reason a university may choose release approval after CD.
+
+**Q4.18.** Propose a Lean improvement experiment for long waits between implementation and verification. Include baseline, intervention, outcome measure, and potential unintended effect.
+
+**Q4.19.** Identify at least five security or operational boundaries a multi-tenant SaaS design must protect beyond its main SQL query.
+
+**Q4.20.** Explain why comparing two teams' story-point velocity can be misleading and suggest a better evaluation framework.
+
+**Numerical problems.**
+
+**Q4.21.** A stable system averages 10 unfinished items and completes five items per week. Estimate average cycle time using Little's Law and state two assumptions.
+
+**Q4.22.** An iteration has four members, each scheduled for ten days; their available fractions are 0.6, 0.8, 0.5, and 0.7. Calculate estimated person-day capacity. Explain why it is not a delivery promise.
+
+**Q4.23.** A hypothetical SaaS account provides monthly revenue of $2,500 and attributable variable costs of $650. Calculate the illustrative contribution margin and identify costs that the figure may exclude.
+
+**Q4.24.** A work item spends 3 hours on requirements clarification, 5 hours coding, 2 hours verification, and 30 hours waiting. Calculate the illustrative process cycle efficiency and describe why the classification of value-adding time is debatable.
+
+**Q4.25.** Given a Python function that may receive `bool` where an integer is expected, design a red–green–refactor experiment to detect and reject the error; identify a separate concurrent-refund risk the unit test will not detect.
+
+## Instructor answer guidance and sample solutions
+
+**Answers to Q4.1–Q4.10:** 4.1 B; 4.2 C; 4.3 B; 4.4 D; 4.5 A; 4.6 C; 4.7 B; 4.8 B; 4.9 C; 4.10 C. Each answer should be defended using the specific framework distinctions rather than memorized labels.
+
+**A4.11.** Fast releases can spread defects rapidly when quality controls are weak. Reasonable signals include escaped defects, recovery behavior, authorization-test outcomes, error rates, user task success, and support volume. Deployment frequency alone is not a user outcome.
+
+**A4.12.** Product Goal: long-term improvement such as reliable student self-service receipts. Sprint Goal: a bounded verified slice, such as showing a settled receipt to its authorized owner. Definition of Done: a minimum verified quality standard covering tests, tenant isolation, accessibility, and deployment readiness.
+
+**A4.13.** Example: incident reported (start) → triaged → investigated (WIP cap 2) → fixed and verified (WIP cap 2) → resolved (finish). Prioritization and expedite authority should be explicit. Track WIP, work-item age, cycle time, and reopen rates as relevant.
+
+**A4.14.** Pairing can improve knowledge transfer and expose assumptions early; it may increase immediate staffing cost and cause fatigue when overused. Routine low-risk documentation edits may not justify required pairing, although review may still be appropriate.
+
+**A4.15.** A valid story should name the student, the retrieval capability, and its purpose. Acceptance criteria should cover settled-state mapping, authenticated owner, cross-tenant denial, accessible failure, and audit record. Clear tests should be written against the relevant security boundary.
+
+**A4.16.** Pure unit tests do not model external settlement, concurrent transaction isolation, or authorization across trust boundaries. Require integration, security, resilience, and property-based tests plus a threat model as appropriate.
+
+**A4.17.** CI frequently merges and verifies changes; continuous delivery preserves readiness to release; continuous deployment automatically releases changes through specified gates. Universities may retain a finance authorization gate for live fund-related behavior.
+
+**A4.18.** Measure queue time and test failure rate for a baseline sample. Introduce a self-service integration environment or smaller verification batch. Measure cycle-time distribution and escaped defects. Watch for weakened review or increased environment cost.
+
+**A4.19.** Examples include caches, object storage, search indexes, message queues, background tasks, metrics, logs, exports, backups, secrets, analytics, and support tooling. Tenant context must be preserved for any shared resource or administrative operation.
+
+**A4.20.** Teams choose different point scales, story decomposition, and estimation practices. Compare trends against each team's own baseline, user outcomes, quality, incident impact, and flow using clearly defined metrics and appropriate context.
+
+**A4.21.** `W = 10/5 = 2 weeks`. Assumptions include stable long-run flow, matching system boundaries, and representative averages. A transient queue spike may violate the simple estimate.
+
+**A4.22.** `C = 10 × (0.6+0.8+0.5+0.7) = 26 person-days`. Skills, dependencies, interruptions, and coordination prevent direct translation into a promise of work completed.
+
+**A4.23.** `CM = (2500−650)/2500 = 0.74 = 74%`. The illustrative number may exclude fixed engineering, office expense, customer acquisition, taxes, reserves, and unrelated central costs.
+
+**A4.24.** Total elapsed work-plus-wait time is `3+5+2+30 = 40 hours`. If all direct work is classified as value adding, `PCE = 10/40 = 25%`. Some review or waiting may be a necessary risk control; explain the classification and context.
+
+**A4.25.** Add a test expecting `TypeError` when `requested_minor=True`; observe the failure before a change, reject the Boolean explicitly, run all tests, and then refactor. A separate simultaneous refund request could overdraw a shared ledger if database updates are not atomic and isolated.
+
+---
+
+# Chapter 5. Requirements Engineering
+
+> PART II — REQUIREMENTS ENGINEERING AND SOFTWARE MODELING | Modern Software Engineering | University textbook manuscript | November 2026
+
+## Chapter overview
+
+A university can commission a payment portal, hire competent programmers, and still receive the wrong product. The implementation may calculate fees correctly yet fail because students cannot identify unsettled charges, administrators cannot reconcile refunds, and an accessibility accommodation was never discussed. Such failures are not primarily syntax errors. They occur when an organization converts incomplete, contradictory, or unstable expectations into expensive design decisions. Requirements engineering (RE) is the discipline of discovering these expectations, reasoning about their consequences, and maintaining an evidence-based agreement about what a system must accomplish.
+
+This chapter begins Part II by turning the principles of Chapters 1–4 into a repeatable method for understanding a problem before encoding a solution. Chapter 6 will introduce models and formal descriptions; Chapter 7 will examine requirements reviews, prototypes, behavior-driven acceptance criteria, and validation. A continuing **hypothetical University Payment Service (UPS)** illustrates requirements for invoices, settlements, refunds, audit evidence, and access to financial records. All project names, identifiers, people, data, scenarios, numerical estimates, and outcomes in that example are invented for teaching; they do not describe a real university or payment provider.
+
+Requirements engineering is not a one-time transcription of a client request. It encompasses elicitation, analysis, specification, validation, and change management, often in overlapping iterations. ISO/IEC/IEEE 29148:2018 supplies the relevant published process and information-item reference as of November 2026; ISO lists a proposed revision in draft, not yet as a replacement standard (ISO/IEC/IEEE, 2018; ISO, 2026). The IEEE Computer Society's SWEBOK Guide Version 4.0 similarly treats requirements as a distinct knowledge area (IEEE Computer Society, 2024).
+
+## Measurable learning outcomes
+
+After studying this chapter, readers should be able to **LO5-1** distinguish stakeholder needs, system requirements, design choices, and constraints; **LO5-2** draft testable functional and quality requirements; **LO5-3** select and execute an elicitation plan with representative stakeholders; **LO5-4** detect ambiguity, conflict, omissions, and unstated assumptions; **LO5-5** negotiate and prioritize changes transparently using several decision methods; **LO5-6** assemble an auditable Software Requirements Specification (SRS); **LO5-7** distinguish requirements verification from validation and choose evidence for each; and **LO5-8** establish baselines, change-control decisions, and bidirectional traceability.
+
+## Prerequisite knowledge and learning levels
+
+Readers should understand basic programming, clients and servers, databases, testing, the difference between products and software-intensive systems, and the iterative and Agile lifecycles of Chapter 3–4. **Level 1—Foundations:** terminology, stakeholders, functional and non-functional requirements, and clear writing. **Level 2—Applied engineering:** elicitation, structured SRS writing, negotiation, risk-based prioritization, traceability, and acceptance evidence. **Level 3—Advanced extension:** formal contracts, compliance reasoning, ambiguity detection, and requirements verification for safety-sensitive or AI-enabled services. The advanced techniques do not replace stakeholder engagement.
+
+**Figure 5.1. Requirements engineering as a controlled learning loop.** The conceptual sequence is deliberately cyclic; evidence gathered during validation may require renewed elicitation rather than merely correcting a specification.
+
+```mermaid
+flowchart LR
+  A[Stakeholder need] --> B[Elicit and observe]
+  B --> C[Analyze and reconcile]
+  C --> D[Specify and baseline]
+  D --> E[Validate with stakeholders]
+  E --> F[Design and test evidence]
+  E -->|Missing or incorrect need| B
+  F -->|Change evidence| C
+```
+
+## 5.1 Introduction to requirements engineering
+
+A *requirement* expresses a capability, condition, quality, or constraint that a stakeholder needs or that a system must satisfy. The statement becomes useful in engineering only when its scope, source, meaning, and evaluation method can be established. An aspiration such as “make the payment process easy” signals an important need, but it cannot serve as a release criterion until the team discovers who considers it difficult, which tasks create friction, and what evidence would demonstrate improvement. The requirement “A student with an active account shall be able to download a receipt for a settled payment” is more bounded; it still needs definitions for “active,” “receipt,” and “settled.”
+
+Requirements engineering is both a **discovery activity** and a **decision-control activity**. Discovery reduces uncertainty about the problem. Decision control makes assumptions, trade-offs, and commitments visible. Elicitation may discover that finance staff need daily reconciliations, while the registrar wants immediate confirmation and security requires a limited data-retention period. No single stakeholder can define the entire system. Requirements engineers create a forum in which these concerns can be investigated, weighed, and resolved.
+
+The distinction between *problem space* and *solution space* is foundational. “Students must know whether a payment has settled” describes a user problem. “Use a particular message queue” describes a design response. A technology choice can be a legitimate requirement when constrained by institutional architecture or regulation, but recording it as a requirement without its rationale may exclude cheaper and safer alternatives. Treat technology constraints as explicit constraints with an owner and documented justification, rather than disguising them as user needs.
+
+RE activities occur in every lifecycle model. A sequential project may produce a relatively complete baseline before implementation; an iterative project may specify an architectural runway and refine lower-risk features just before development. Neither model excuses the absence of known safety, privacy, authorization, and data-integrity constraints. Agile backlogs are not evidence that those constraints have been resolved. Conversely, a large approved document cannot guarantee that stakeholder understanding is current. The controlled object is shared understanding supported by artifacts and evidence, not document length.
+
+A productive RE cycle begins with **scope and context**, identifies stakeholder goals, elicits scenarios and constraints, structures and challenges candidate requirements, negotiates conflicts, establishes acceptance evidence, and maintains the result as the environment changes. Requirements management closes the loop by linking decisions to implementation and tests. The engineering benefit is not that change disappears; it is that consequential change becomes visible before it silently propagates through the system.
+
+**Industry illustration (hypothetical).** The UPS steering group originally requests “online fee payment.” Interviews reveal four different objectives: students want clear balances and receipts; finance wants settlement reconciliation; the registrar wants accurate enrollment status; and the privacy officer wants separation between academic records and payment data. One apparently simple sentence therefore expands into distinct, traceable user goals, functional responsibilities, data constraints, and acceptance tests. A team that codes the payment button immediately will likely redesign its storage and authorization model later.
+
+## 5.2 Software requirements and their classifications
+
+Requirements can be classified along several independent axes. **Subject** identifies what the system does (functional) or how well it must do it (quality requirement). **Level** distinguishes stakeholder, user, system, and component requirements. **Origin** distinguishes business goals, legal or institutional constraints, and derived technical needs. **Priority** represents comparative urgency; **stability** predicts change likelihood. A requirement can belong to several categories simultaneously. For example, a mandatory encryption constraint is a security requirement, a domain-driven constraint, and a high-priority release gate.
+
+**Table 5.1. Complementary requirement classification dimensions.** A category is a view on the same statement, not a separate document silo.
+
+| Classification axis | Example in UPS | Primary question |
+|---|---|---|
+| Functional behavior | Export a paid invoice receipt | What must the system do? |
+| Quality attribute | Respond within an agreed percentile latency | How well under which conditions? |
+| User level | A student can understand outstanding charges | Which outcome matters to the user? |
+| System level | Service retrieves only authorized invoice records | What externally observable behavior is required? |
+| Domain constraint | Refunds follow the approved finance policy | What external rule constrains behavior? |
+| Interface constraint | Payment gateway response uses agreed identifiers | How must systems interoperate? |
+| Transition requirement | Import valid open balances from the legacy system | What is needed for migration or launch? |
+| Assumption or dependency | Gateway supplies idempotency identifiers | What must be confirmed with an external party? |
+
+A common error is to treat business goals, design decisions, tests, and requirements as interchangeable. “Reduce cash-office queues by 30% over a term” is a **business outcome**, whose result depends on adoption and operational factors beyond the portal. “Students shall be able to retrieve a receipt” is a **functional requirement**. “Use PostgreSQL” is an **architecture constraint or decision**, depending on the institution. “Given a settled invoice, when an authorized student requests a receipt, then a signed receipt is delivered” is a **test scenario**. Each has a different owner and different evidence.
+
+Good requirement identifiers remain stable even if prose changes: `UPS-FR-014` for a function, `UPS-QR-006` for a quality constraint, and `UPS-INT-003` for an interface. The type prefix helps inspection but does not substitute for metadata. A minimal requirement record includes an ID, statement, rationale, source, owner, priority, status, version, dependencies, acceptance evidence, and change history. For regulated or high-risk work, also record assumptions, hazard links, and applicable policy references.
+
+**Worked classification exercise.** Consider “The portal shall be fast and secure, use our identity provider, notify students about successful payment, and migrate historical receipts.” This contains at least four independent concerns: a vague performance objective; a vague security objective; an externally imposed identity integration constraint; a functional notification behavior; and a transition/migration behavior. A single acceptance test cannot prove all five. Split them into atomic statements, define their operating conditions, and establish separate verification methods. This improves estimation and traceability while reducing accidental omission.
+
+Requirements classification is not a purely academic filing exercise. It exposes imbalances in a backlog. A project with 120 user stories and no recovery-time, data-retention, or accessibility requirements may be hiding essential system behavior. A classification review can reveal that the team has captured the visible workflow but not the conditions under which that workflow remains safe and useful.
+
+## 5.3 Functional requirements
+
+Functional requirements specify behavior that the system must perform at its boundaries: compute, retrieve, accept, reject, create, transform, notify, authorize, or audit. They should identify triggers, inputs, conditions, externally visible results, and relevant failure responses. At design time, internal services may implement these behaviors, but the requirement should not unnecessarily prescribe the internal algorithm. A well-written function is testable from a service interface or user-observable workflow.
+
+**Figure 5.2. Observable functional contract for a settlement notification.** Each condition is relevant to the required result, not an implementation detail.
+
+```mermaid
+flowchart TD
+  A[Receive gateway callback] --> B{Valid signature?}
+  B -->|No| C[Reject and log event]
+  B -->|Yes| D{Known payment and event ID?}
+  D -->|No| E[Quarantine for review]
+  D -->|Yes| F{Already settled?}
+  F -->|Yes| G[Return idempotent acknowledgement]
+  F -->|No| H[Record settlement and receipt event]
+```
+
+Consider the following requirement record. **UPS-FR-014 (draft):** “When the payment gateway supplies an authenticated settlement event for an existing unpaid invoice, UPS shall record the invoice as settled exactly once and create a receipt reference. Duplicate delivery of the same authenticated event shall not create a second settlement.” The trigger and external state transition are clear. Associated definitions specify the gateway authentication scheme, invoice identity, and state vocabulary. The **invariant** is that an invoice must not acquire multiple settlements from repeated delivery of one event. The requirement alone does not prove that a distributed implementation can satisfy exactly-once effects; testing and transactional architecture must supply that evidence.
+
+Use cases and scenarios complement atomic requirements. A **normal flow** could be: student selects invoice, gateway authorizes payment, callback arrives, system records settlement, student retrieves receipt. Alternative flows include gateway timeout, duplicated callback, stale invoice, and partial refund. The scenario helps reveal omissions; the atomic requirement makes each behavior assignable and verifiable. Neither should be presented as a substitute for the other.
+
+A simple formal representation helps prevent vague state changes. Let the state of invoice *i* be `status(i)` and let `E(i)` be the set of accepted settlement event identifiers. An application-level invariant might be `status(i) = SETTLED ⇒ |E(i)| ≥ 1` and an idempotency rule might be `apply(e, apply(e, s)) = apply(e, s)`. Here `s` is the pre-event state and `e` is a specific event. The second expression states that replaying the same event does not alter the result of processing it once. It is an engineering requirement; it does not imply that network messages are delivered exactly once.
+
+**Table 5.2. Functional requirement writing patterns and defects.**
+
+| Weak statement | Better candidate | Remaining clarification |
+|---|---|---|
+| The system supports refunds | Authorized finance staff can request a refund against a settled payment | Limits, approval chain, partial refunds |
+| Automatically update records | After confirmed settlement, mark the invoice settled | Delay bound, consistency model |
+| Users can see payments | A student can list only their own payment records | Visibility after account deactivation |
+| Handle failure gracefully | Reject unsigned gateway callbacks without changing invoice state | Audit details and response contract |
+
+A functional requirement becomes *verifiable* when the team can describe the initial state, stimulus, expected outcome, and evidence. Functional completeness also depends on negative and exception paths: access denied, invalid inputs, replayed requests, concurrency, and third-party outages are not optional footnotes in financial workflows.
+
+## 5.4 Non-functional requirements
+
+The term *non-functional* can mislead because performance, security, accessibility, availability, and maintainability alter the usefulness of functions. A more revealing term is **quality requirement**. ISO/IEC 25010:2023 defines a product quality model for software and ICT products (ISO/IEC, 2023). Its categories guide coverage, but measurable thresholds must be elicited from the product's context; a standards vocabulary does not choose an institution's service-level objective.
+
+A quality attribute should be written as a scenario consisting of **source and stimulus**, **environment**, **affected artifact**, **response**, and **response measure**. “The service must be fast” says nothing about demand, endpoint, or percentage of requests. A candidate specification might read: **UPS-QR-006:** “During the published course-registration window, for authenticated invoice-list requests with at most 30 invoices per student and a sustained workload of 120 requests per second, 95% of server-side responses measured at the API boundary shall complete within 800 milliseconds over each 30-minute observation window.” This is a *hypothetical target* requiring performance testing and infrastructure capacity analysis, not an assertion about a real service.
+
+**Table 5.3. Example measurable quality scenarios (hypothetical targets).**
+
+| Attribute | Scenario and measurement | Verification approach |
+|---|---|---|
+| Performance | P95 invoice-list latency ≤ 800 ms at stated workload | Repeatable load test and latency distribution |
+| Availability | Monthly service availability ≥ 99.9%, excluding explicitly agreed maintenance | Monitored service indicator and defined exclusions |
+| Security | Unauthorized students receive no invoice or receipt content | Authorization matrix and negative security tests |
+| Accessibility | Student workflow meets the adopted WCAG target and is keyboard operable | Automated checks plus manual accessibility review |
+| Recoverability | Financial service recovers within a documented recovery-time objective | Restored-environment recovery exercise |
+| Auditability | Every approval records actor, action, object, timestamp, and result | Audit-event tests and retention inspection |
+
+Availability illustrates why precision matters. If the service-level target is 99.9% availability in a hypothetical 30-day month, the implied downtime allowance is `(1 − 0.999) × 30 × 24 × 60 = 43.2 minutes`. This calculation holds only under the agreed denominator, monitoring definition, and exclusion policy. A statistically impressive average does not excuse the service being unavailable during the only two days students can register. A service-level agreement should distinguish overall availability, critical-window availability, error budgets, and dependencies on payment providers.
+
+Quality requirements frequently interact. Stronger authentication adds steps to a workflow; encrypted storage influences latency and key-management costs; additional audit records affect storage and data-minimization decisions. Such tensions should be captured as architectural trade-offs, not silently resolved by one team. Security requirements must name assets, adversary assumptions, and control objectives where possible; maintainability can reference change scenarios, modular boundaries, and target regression-test scope rather than unsupported scores.
+
+Requirements also need **data boundaries**. A payment portal that returns in 500 ms but leaks another student's invoice has satisfied a latency target while violating a release-blocking security requirement. Prioritization should therefore distinguish risk and mandatory gates from convenience rankings. Later chapters will evaluate architectural mechanisms and test designs against these scenarios.
+
+## 5.5 User, system, and domain requirements
+
+**User requirements** communicate what a person or role needs to achieve, usually in language that can be reviewed without specialist implementation knowledge. **System requirements** refine those needs into externally verifiable system behavior, interfaces, data rules, and quality constraints. **Domain requirements** arise from the application environment: policies, business semantics, safety rules, regulations, financial accounting rules, and terminology. A domain requirement can take functional or quality form; *domain* describes origin, not a competing category.
+
+For example, a user-level requirement reads: “As a student, I need to know whether my tuition payment has been received so that I can complete registration confidently.” System requirements then define when settlement becomes visible, which actor may view it, how reconciliation handles a pending gateway callback, and what appears when the gateway is unavailable. A domain rule might state that an invoice is “settled” only when the institution recognizes final gateway confirmation rather than merely receiving a browser success redirect. That domain definition must be approved by finance and the integration owner.
+
+**Figure 5.3. Vertical decomposition from institutional goal to acceptance evidence.** The traceability links express justification and evidence; they do not imply a fixed number of requirements per goal.
+
+```mermaid
+flowchart TD
+  A[Goal: trusted tuition settlement] --> B[User need: see payment status]
+  A --> C[Domain policy: settlement definition]
+  B --> D[System requirement: authenticated status query]
+  C --> E[System requirement: gateway-confirmed state]
+  D --> F[Test: authorized user only]
+  E --> G[Test: browser redirect not sufficient]
+```
+
+This hierarchy helps avoid two common errors. **Over-specification** occurs when a user requirement mandates a particular screen library or queue topology without a justified constraint. **Under-specification** occurs when a low-level requirement such as “update `payments.status`” lacks a stakeholder need, state definition, or outcome. Requirements should have the level of detail necessary for the intended reviewers and decision stage; a database column name may be appropriate in a design artifact but is rarely the main statement of a user requirement.
+
+Domain language must be actively negotiated. “Payment date” can mean student initiation, provider authorization, merchant settlement, ledger posting, or local calendar date. “Refund complete” may mean authorized, transmitted, or confirmed by the payment network. The requirements glossary should use one agreed term for each state and record its owning policy. Domain experts should review boundary conditions, especially institutional time zones, academic sessions, fees, waivers, installments, and exception handling.
+
+A consistent decomposition does not guarantee correctness. A beautiful requirements tree can still represent the wrong institutional policy. Validation must return to people operating the real business process and test the underlying assumptions through scenarios and examples.
+
+## 5.6 Requirements elicitation techniques
+
+**Elicitation** seeks evidence about needs, tasks, constraints, pain points, risks, terminology, and hidden assumptions. Stakeholders often understand their current work without being able to state a complete requirement in an interview. A student may say “payment is confusing” but not recall the uncertainty that arises between a failed browser redirect and a delayed settlement confirmation. Finance staff may describe the approved refund policy while an actual spreadsheet reveals exceptions managed informally at month-end. Good elicitation therefore triangulates **what people say, what they do, and what records show**.
+
+Method selection depends on uncertainty and access. Interviews discover motivations and exceptions; observation reveals tacit workarounds; workshops expose conflicts between groups; surveys cover a large population but constrain discovery to questions anticipated by the researcher; prototypes reveal usability assumptions; analysis of existing records reveals volumes, error frequencies, and historical rules. No method is universally best. A mixed-method plan deliberately captures complementary evidence while respecting consent, confidentiality, and data minimization.
+
+**Table 5.4. Technique selection for UPS.**
+
+| Technique | Main evidence sought | Typical limitation | Recommended use |
+|---|---|---|---|
+| Semi-structured interview | Goals, exceptions, pain points | Memory and respondent bias | Registrar and finance experts |
+| Field observation | Real handoffs and shadow processes | Observer effect and privacy risk | Cash-office operations |
+| Cross-functional workshop | Conflicts, dependencies, shared terms | Powerful voices dominate | Payment/refund boundaries |
+| Survey | Distribution of experience at scale | Weak for discovering unknown cases | Student experience patterns |
+| Prototype walkthrough | Workflow gaps and language confusion | Users may mistake mockup for a promise | Receipt and status screens |
+| Document and interface analysis | Existing policies, fields and protocols | Documents may be outdated | Gateway and ledger integration |
+
+Elicitation quality depends on sampling. Interviewing five enthusiastic students cannot establish how students who rely on assistive technology or pay through delayed bank transfer experience the service. Consider groups affected by low bandwidth, inaccessible authentication, contested payments, academic holds, and account suspension. Sampling does not have to be statistically representative for every qualitative study, but its limitations should be explicit and supplemented when high-risk populations are missing.
+
+A practical **elicitation plan** contains objectives, stakeholder roles, session methods, permissions, questions, artifacts to inspect, capture templates, and a feedback schedule. Record raw observations separately from inferred requirements. For each proposed rule, attach source and confidence. An observation such as “three staff members retype transaction identifiers” can support a hypothesis that reconciliation would benefit from import automation; it does not yet prove that a fully automatic reconciliation algorithm is acceptable.
+
+A useful measure of elicitation progress is not the number of user stories produced; it is the reduction in consequential uncertainty. Ask whether major workflows have documented exception paths, whether domain vocabulary is agreed, whether each critical requirement has an accountable source, and whether business owners have reviewed representative scenarios. Emergent discoveries may force a revision of the scope baseline; this is a reason to manage change, not a reason to hide the discovery.
+
+## 5.7 Interviews, questionnaires, and observation
+
+An interview is a structured opportunity to understand a stakeholder's experience, not a vote on the final design. **Structured** interviews use a stable set of questions to compare roles; **semi-structured** interviews combine a guide with follow-up probes; **unstructured** interviews explore unfamiliar work in depth. For requirements engineering, a semi-structured format often balances comparability and discovery. Begin with an actual recent task (“Tell me about the last refund that required manual intervention”) before asking what an imagined system should do. Specific events expose handoffs, exception states, and the terminology people actually use.
+
+Poor questions contain a proposed answer. “Wouldn't automatic refunds save time?” invites agreement without examining authorization risk. A stronger sequence asks: “How does a refund begin? What happens if the student has an outstanding balance? Who can reject it? Which evidence is retained? What happens when the network reports a refund as pending for three days?” The interviewer can then test an interpretation: “Is it accurate that the finance approver and initiator must be different people for refunds above the agreed threshold?” Recording the hypothesis as provisional preserves room for correction.
+
+A **questionnaire** is useful for quantifying reported experiences across a larger population, provided the sampled population and response biases are acknowledged. Mix behavioral frequencies (“How often did you contact support because the status was unclear?”) with a few open questions. Avoid double-barreled questions such as “Is the portal secure and convenient?” because respondents cannot give a meaningful combined answer. Pilot the survey with people similar to the intended participants; otherwise terminology like “settlement” may be interpreted inconsistently.
+
+**Observation** reveals what interviews miss: undocumented reconciliation worksheets, screen switching, manual copy-and-paste, and informal “second-person” checks. In contextual inquiry, a researcher watches normal work and asks clarifying questions at suitable pauses. Avoid observing personal financial details unless essential; use masking, approved data handling, and secure research notes. An employee's improvised shortcut is not automatically a recommended requirement. It may reveal a policy defect that should be repaired rather than automated.
+
+**Table 5.5. Interview-to-requirement evidence log.**
+
+| Evidence ID | Raw observation or statement | Interpretation requiring confirmation | Candidate artifact |
+|---|---|---|---|
+| EV-17 | Staff export two files and compare settlement IDs | Manual reconciliation may be error-prone | UPS-FR-021 reconciliation report |
+| EV-18 | Student says “paid twice” after browser refresh | UI may allow ambiguous retry behavior | UPS-FR-014 idempotency rule |
+| EV-19 | Refund requests wait for a second sign-off | Two-person approval may be policy | UPS-DR-004 finance domain rule |
+| EV-20 | Screen reader skips a status alert | Status feedback is not accessible | UPS-QR-009 accessible notification |
+
+The distinction between **evidence** and **proposed solution** is critical. EV-17 does not establish a requirement for a particular database job or file format. The engineer must confirm which file is authoritative, whether all merchants use the same settlement identifier, and what to do about chargebacks. Likewise, an interviewee's preferred screen is one design candidate, not definitive proof that every user shares that preference.
+
+After each session, circulate a concise summary to participants, distinguish observed facts from hypotheses, and record unanswered questions. This practice is both a quality control and an ethical measure: participants should be able to correct a mistaken interpretation before it becomes an expensive assumption.
+
+## 5.8 Workshops and brainstorming
+
+Workshops bring stakeholders into a shared model of the problem. A cross-functional UPS workshop may include student representatives, finance, registrar, IT operations, security, accessibility, and the gateway integrator. The workshop should not become an open-ended meeting whose loudest participant defines the requirements. Assign a facilitator, timekeeper, recorder, and decision owner; publish a short agenda and the specific decisions sought. Obtain prerequisites, vocabulary, current workflow, and unresolved issues in advance.
+
+A useful sequence begins with silent **individual idea generation** to reduce anchoring and dominance. Participants then map a high-level journey, identify variations, review exception scenarios, and classify conflicts. Techniques include journey mapping, event storming, scenario walkthroughs, and structured affinity grouping. A shared model should separate statements of fact, user needs, ideas for solutions, and open questions—four categories that are frequently combined on an undifferentiated virtual board.
+
+**Figure 5.4. Structured workshop moves from divergent evidence to documented decisions.**
+
+```mermaid
+flowchart LR
+  A[Individual observations] --> B[Cluster needs and exceptions]
+  B --> C[Agree vocabulary]
+  C --> D[Expose conflicts and unknowns]
+  D --> E[Evaluate options and trade-offs]
+  E --> F[Record decision, owner, evidence]
+```
+
+Suppose finance wants refunds only after reconciliation, while the student representative wants immediate refunds. A workshop should distinguish an operational aspiration (“refund quickly”) from the legally or financially binding rule that determines whether refunds may be issued before settlement. Participants can explore options: show a pending refund state, automate eligibility checks, prioritize low-risk refunds, or escalate exceptions. The outcome might be a domain rule plus a quality target. It should not be a vague declaration that “refunds will be fast and safe.”
+
+Not every workshop disagreement is resolvable in the room. When the issue concerns law, institutional policy, cost, or contract, record an **issue** with its owner, decision deadline, alternatives, supporting evidence, and escalation path. Avoid consensus theater: apparent agreement reached under social pressure is unstable. A reliable decision log records dissenting constraints and the rationale for acceptance or rejection.
+
+Brainstorming offers breadth, not validation. A large set of post-it notes is useful input for analysis but is not a signed-off SRS. The facilitator must convert candidate statements into a controlled issue backlog and ensure that later elaboration is reviewed by affected stakeholders. Requirements are frequently misunderstood when an illustrative workshop sketch is treated as an approved interface design.
+
+## 5.9 Ethnography and stakeholder analysis
+
+**Ethnography** examines work within its real organizational and social context. Its value is high when processes are distributed across people, tools, informal conventions, and cultural expectations. For the UPS case, formal process diagrams may show that staff reconcile deposits each day. Direct observation may reveal that actual work is delayed by data exports from a partner bank, an unofficial spreadsheet, and a phone call to a faculty office. A software-only interpretation would miss the socio-technical boundary described in Chapter 1.
+
+An ethnographic study typically involves consented observation, field notes, contextual questions, and systematic analysis of recurring patterns. The researcher should distinguish routine actions from exceptional workarounds and be cautious about generalizing from one team. In financial and educational settings, the study must respect confidentiality, participant consent, and institutional research procedures. Operational logs may be less intrusive than observing an individual student account, but logs also contain sensitive information and need governance.
+
+**Stakeholder analysis** establishes who is affected, who has authority, who supplies domain knowledge, and who can be harmed by a requirement. A simple power–interest matrix helps plan engagement but does not authorize ignoring low-power users. Students with accessibility needs, temporary account suspensions, or limited access to reliable internet can have low institutional power and high system exposure. Ethical RE includes routes for such groups to influence decisions even when they cannot attend steering meetings.
+
+**Table 5.6. Sample stakeholder analysis for UPS (illustrative).**
+
+| Stakeholder | Concern | Decision authority | Evidence or engagement |
+|---|---|---|---|
+| Students | Accurate balance, accessible receipts | Low individual authority, high impact | Task observation, usability sessions |
+| Finance operations | Settlement and audit accuracy | Owns accounting policy | Workflow analysis, approval workshops |
+| Registrar | Timely enrollment status | Owns registration rule | Scenario review and state mapping |
+| Security and privacy | Authorization, retention, incident risk | Gate for relevant controls | Threat/privacy review |
+| Payment provider | API reliability and event semantics | Contractual technical constraints | Interface contract and sandbox tests |
+| IT operations | Service levels, backup, monitoring | Operational acceptance | Runbook and recovery exercise |
+
+A stakeholder map should be updated when a requirement reveals a new dependency. In particular, a student portal that generates tax receipts, schedules installment payments, or manages financial aid may require approval from specialists not originally in the software project. Excluding a domain expert from requirements formulation does not remove the domain constraint; it merely defers the collision until implementation.
+
+Ethnography and stakeholder analysis are complementary. The first reveals how work actually happens, while the second identifies whose perspectives and obligations must be represented. Both improve completeness and fairness, but neither alone establishes correctness. The resulting hypotheses still require documentation, negotiation, and validation.
+
+## 5.10 Requirements analysis and negotiation
+
+**Analysis** transforms discovered statements into a consistent, feasible, bounded and testable set. It detects duplication, conflict, incompleteness, hidden assumptions, misplaced solution decisions, ambiguous terminology, and infeasible combinations. **Negotiation** resolves clashes between goals, constraints, budget, risk, and delivery schedule by finding or authorizing trade-offs. The distinction matters: an analyst may detect a conflict, but only accountable stakeholders can approve a policy change.
+
+A systematic analysis pass asks whether each requirement is **necessary** for a stakeholder goal; **singular** rather than a bundle of unrelated demands; **unambiguous** to the intended reviewers; **feasible** given dependencies; **verifiable** through identifiable evidence; and **traceable** to its source and downstream realization. A requirement such as “the application shall instantly complete all refunds” fails several checks: “instantly” is undefined, provider settlement is externally controlled, and “all refunds” ignores eligibility and fraud review.
+
+**Figure 5.5. Negotiating incompatible requirements through explicit decision authority.**
+
+```mermaid
+flowchart TD
+  A[Identify contradiction] --> B[Locate sources and constraints]
+  B --> C[Is law or safety a hard gate?]
+  C -->|Yes| D[Preserve mandatory boundary]
+  C -->|No| E[Compare options and costs]
+  D --> F[Develop compliant alternative]
+  E --> F
+  F --> G[Owner accepts decision]
+  G --> H[Update requirement and tests]
+```
+
+**Worked conflict.** Stakeholder A requests immediate credit to student accounts after the browser reports success. Stakeholder B requires that credits be based on authenticated gateway confirmation. Both statements appear to address timeliness, but they assume different definitions of “payment complete.” The team should first establish the gateway protocol and finance policy, then design a user-visible “pending” state if necessary. The final decision might require two bounded behaviors: immediately display “pending confirmation” and later display “settled” only after validated confirmation. This resolves user uncertainty without inventing financial evidence.
+
+Trade-off evaluation should expose assumptions. A simple decision table might compare options by financial risk, usability, engineering effort, and time-to-market. Weighted scores are aids to judgment; they do not overturn mandatory legal, privacy, or safety requirements. If Option A would violate an institutional constraint, it cannot become acceptable merely because its composite score is high. Decision records should include the alternatives considered, business owner, rationale, implications, and a date for review.
+
+Negotiation may reveal that requirements should be **split by delivery increment**, but not that essential control behavior can be omitted. The phrase “we will secure it next sprint” is not a valid compromise when the current release processes live financial records. A useful result is an agreed scope baseline with known limitations and explicit acceptance boundaries.
+
+## 5.11 Requirements prioritization
+
+Prioritization establishes delivery order and the treatment of scarce resources. It does not alter whether a requirement is a mandatory release gate. Three popular approaches serve different purposes: **MoSCoW** sorts requirements into Must, Should, Could, and Won't (for the current scope); **value-versus-effort** highlights simple opportunities; and **cost-of-delay divided by job size** estimates sequencing value when assumptions are sufficiently credible. None is a physical law. Teams should be explicit that scores are relative judgments, not measured probabilities unless supported by data.
+
+For illustrative ranking, define the **WSJF-like ratio** `P_i = C_i / S_i`, where `C_i` is an estimated cost of delay per period for requirement *i* and `S_i` is an estimated relative job size. If the estimates are comparable, a larger ratio suggests delivering that item earlier under a simplifying assumption. However, true portfolio selection also depends on architectural dependencies, risk, capacity, nonlinearity, and mandatory controls. This ratio should not be used for regulatory bypass or as a replacement for a release checklist.
+
+**Table 5.7. Hypothetical candidate backlog with invented relative estimates.**
+
+| Item | Cost-of-delay score C | Job-size score S | C/S | Classification |
+|---|---:|---:|---:|---|
+| Receipt download | 20 | 5 | 4.0 | Should after authorization gates |
+| Reconciliation alerts | 30 | 10 | 3.0 | Must for finance acceptance |
+| Custom receipt themes | 4 | 4 | 1.0 | Could |
+| Unauthorized-access prevention | Not scored | Not scored | Not applicable | Mandatory release gate |
+
+The arithmetic for the first item is `20 / 5 = 4.0`. A naive sorting algorithm would put receipt download first, but the authorization gate cannot be deferred simply because it lacks a score. This illustrates a two-stage process: **first apply non-negotiable gates, dependencies and feasible capacity; then optimize among eligible discretionary items**. In a university setting, an absence of account-isolation tests may block an entire release regardless of stakeholder enthusiasm.
+
+A requirements engineer should also distinguish **urgency** from **importance**. An executive may request a new report urgently because an audit meeting is approaching; the underlying reporting need may be lasting. Conversely, a low-visibility recovery requirement may be crucial precisely because users rarely encounter the failure it prevents. Stakeholder voting alone is therefore insufficient; combine evidence about value, severity, compliance, dependencies, and uncertainty.
+
+Priorities are temporal. A change in a payment provider's API, student enrollment calendar, or security exposure can reorder the backlog. Record the prioritization date and owner, then review when assumptions change. A short decision note is more useful than a spreadsheet of opaque numbers that nobody can defend at the next governance meeting.
+
+## 5.12 Requirements specification
+
+**Specification** records analyzed requirements in a form that supports communication, implementation, verification, and future change. Suitable representations include natural-language requirements, structured templates, user stories with acceptance criteria, decision tables, state machines, data rules, interface contracts, and formal predicates. The choice depends on what the artifact must communicate and to whom. For example, a student representative should not need to decode temporal logic to verify a payment-status journey; an implementation team may nevertheless benefit from a formal state invariant to prevent duplicate settlement.
+
+A structured requirement statement often follows this template: **ID; title; trigger or condition; actor or system subject; mandatory action or constraint; measurable outcome; source; rationale; acceptance method; version**. Modal language should be consistent: “shall” for binding system obligations in a formal SRS, “may” for permissions, and “should” for recommendations or nonbinding preferences. A user story follows a different convention and should not be rewritten as “shall” solely for cosmetic uniformity.
+
+**Table 5.8. Specification quality review for one requirement.**
+
+| Field | Example |
+|---|---|
+| Identifier | UPS-FR-014 |
+| Trigger | Authenticated settlement event arrives |
+| Preconditions | Referenced invoice exists and is unpaid |
+| Required behavior | Record one settlement and receipt reference |
+| Negative/replay behavior | Duplicate event has no second financial effect |
+| Rationale | Avoid inconsistent ledger and duplicate receipts |
+| Source | Finance policy owner + gateway contract review |
+| Verification | Contract tests, duplicate/reordered callback tests |
+| Outstanding issue | Exact gateway retry window to be confirmed |
+
+A requirement with unresolved assumptions can be documented, but it must not be silently promoted to an approved baseline. Mark it **proposed** or **blocked**, assign an owner, and record what evidence is needed. References to external policies should include document identifiers and versions. “As required by law” without identifying the applicable rule is not an auditable constraint.
+
+Different notations solve different problems. A **decision table** is often clearer than a paragraph when refunds depend on invoice state, authorization level, amount, and elapsed time. A **state model** is better when transitions are constrained by sequential events. A **scenario** clarifies an interaction. A **data dictionary** defines fields and units. When multiple representations describe the same behavior, they should share stable identifiers and be checked for contradictions instead of becoming parallel, divergent truths.
+
+The output of requirements specification is not necessarily a large bound document. In iterative delivery, stable objectives and cross-cutting controls may live in a maintained SRS, while decomposed stories and acceptance examples evolve in a backlog. What matters is that reviewers can find authoritative statements, determine their status, and obtain the evidence used to accept them. ISO/IEC/IEEE 29148:2018 provides process and information-item guidance, but any local template in this chapter is an **original instructional adaptation**, not a reproduction of the standard's proprietary text.
+
+## 5.13 Software Requirements Specification (SRS)
+
+A **Software Requirements Specification (SRS)** is a controlled description of the software system's required capabilities, interfaces, constraints, and quality characteristics. It is not simply a list of features, nor is it a detailed software design. Its principal audience includes stakeholder representatives, engineers, testers, security reviewers, operations personnel, and future maintainers. Each audience needs enough precision to test whether the proposed system addresses the agreed problem without creating avoidable uncertainty. ISO/IEC/IEEE 29148:2018 is a published primary reference for requirements-related information items and processes; the example below is an original teaching template that does not reproduce a standard document (ISO/IEC/IEEE, 2018).
+
+An effective SRS begins by establishing the system boundary, scope, definitions, referenced policies, assumptions, external dependencies, and the owner of the baseline. Only then should it enumerate behavior. An unbounded statement such as “manage student accounts” is unsuitable because it can be interpreted to include academic progression, student finance, contact details, and identity administration. In the UPS example, the system boundary includes invoices, payment event intake, payment-state queries, receipts and reconciliation exports, while degree audit and scholarship approval remain external.
+
+**Figure 5.6. Layered SRS structure and change-control boundary.** The architecture is intentionally not prescribed; the figure identifies the order in which a specification establishes meaning and accountability.
+
+```mermaid
+flowchart TD
+  A[Document control and scope] --> B[Actors, context and glossary]
+  B --> C[Functional behavior and domain rules]
+  C --> D[Quality and interface contracts]
+  D --> E[Data and migration constraints]
+  E --> F[Acceptance evidence and traceability]
+  F --> G[Baseline and change record]
+```
+
+**Table 5.9. Compact sample SRS section register for UPS, version 0.4 (illustrative).**
+
+| SRS section | Controlled content | Owner or required reviewer |
+|---|---|---|
+| 1. Purpose and scope | Goals, exclusions, operating context | Product owner and registrar |
+| 2. Vocabulary | Invoice, authorized, confirmed, settled, refunded | Finance and integration leads |
+| 3. Actors and context | Students, finance, gateway, identity, registrar | Enterprise architect |
+| 4. Functional requirements | IDs UPS-FR-001 to UPS-FR-030 | Product and engineering |
+| 5. Quality requirements | Workload, security, recovery, accessibility | Security and operations |
+| 6. External interfaces | Gateway events and student identity assertions | Integration owner |
+| 7. Domain constraints | Finance policies and data-retention obligations | Finance and privacy leads |
+| 8. Data and transition | Import checks, reconciliation, rollback | Data migration owner |
+| 9. Verification and traceability | Test links, unresolved issues, acceptance owners | QA and change-control group |
+
+A short **requirements excerpt** demonstrates the difference between a specification and a design. `UPS-FR-019`: “An authenticated student shall be able to retrieve the status of each invoice belonging to that student.” `UPS-SEC-003`: “An invoice-status request made by an authenticated identity not authorized for that invoice shall return no invoice details.” `UPS-INT-004`: “A gateway callback shall be accepted for settlement processing only after authentication under the approved interface contract.” `UPS-QR-006`: “P95 latency for invoice-list requests shall meet the agreed workload and time-window profile stated in Section 5.4.” These statements do not dictate database indexes, language, deployment topology, or authentication product unless those are separately justified constraints.
+
+The SRS should also contain **operational and failure behavior**: malformed messages, gateway unavailability, discrepancies, duplicate events, concurrent users, reversals, and degraded connectivity. Financial services also require a clear owner for reconciliation exceptions and a retention policy for immutable evidence versus erasable user-facing convenience data. These are not “extras” to be discovered during the first audit. Define observable outcomes and approval rules before teams choose persistence mechanisms.
+
+SRS quality improves when high-risk requirements have direct links to test plans and modeled business processes. For a modest Agile product, a controlled repository containing a structured SRS, versioned contracts, user stories, and automated acceptance tests can satisfy this purpose without a single monolithic document. The crucial requirement is **a coherent source of truth**, including how conflicting documents are reconciled and who has authority to approve changes.
+
+## 5.14 Requirements validation and verification
+
+**Requirements validation** asks whether the requirements describe the right system for stakeholder needs and context. **Requirements verification** asks whether the requirement statements have been written correctly against agreed quality criteria and applicable rules. These are distinct from later **product verification**, which checks implemented behavior against specified requirements, and **product validation**, which asks whether the delivered product meets actual operational needs. The terms are sometimes used differently across organizations, so each verification/validation plan should state its definitions (NASA, n.d.; ISO/IEC/IEEE, 2018).
+
+Requirements verification can be conducted through inspection against explicit criteria: clear terms, consistent states, correct units, feasible obligations, defined scope, stable IDs, and an identified test or analysis method. Validation adds stakeholder walkthroughs, operational scenarios, interface prototypes, counterexamples, and representative acceptance sessions. A perfectly grammatical SRS that encodes the wrong refund policy may pass document inspection while failing stakeholder validation. Conversely, stakeholders may approve an intuitive mockup that lacks the precision necessary to implement a secure API.
+
+**Table 5.10. Evidence plan distinguishing requirements inspection and stakeholder validation.**
+
+| Question | Evidence activity | Example finding |
+|---|---|---|
+| Is wording measurable? | Requirements inspection | “Fast” has no workload or percentile |
+| Is the policy correct? | Finance walkthrough | Refund requires second approval above threshold |
+| Is a flow usable? | Student prototype task | Receipt cannot be found after payment |
+| Are failure states covered? | Scenario and hazard review | Pending provider event omitted |
+| Is authorization complete? | Threat-oriented scenario review | Cross-student access not addressed |
+| Can compliance be demonstrated? | Traceability and controls review | Retention owner or evidence missing |
+
+Formal techniques may strengthen verification for critical rules. Suppose `authorized(user, invoice)` is a Boolean predicate and `display(user, invoice)` means invoice details are returned. The safety property `display(u, i) ⇒ authorized(u, i)` expresses a necessary access condition. A negative test can attempt display with an unauthorized user; a formal model may inspect whether any state transition can violate the invariant. Neither alone proves security across all software components, and neither removes the need for implementation tests and deployment controls.
+
+**Figure 5.7. Layered validation and verification evidence.**
+
+```mermaid
+flowchart LR
+  A[Stakeholder goals] --> B[Requirements validation]
+  B --> C[Approved requirement]
+  C --> D[Requirement verification]
+  D --> E[Implement and test]
+  E --> F[Product verification]
+  F --> G[Operational product validation]
+  G -->|Need revised| A
+```
+
+Evidence has a cost and must be matched to consequence. A low-risk report title may need a short review. An authorization rule governing student financial details warrants negative tests, penetration-test planning, and a review of identity trust assumptions. Trace the results to the requirement ID and record residual risks. An open issue is not a failure of documentation; a hidden issue is.
+
+In the UPS case, validation should explicitly include a student who pays through a delayed provider, a finance operator processing a partial refund, and a student whose account is deactivated after graduation. These scenarios expose policy meanings that a “happy path” demonstration cannot establish.
+
+## 5.15 Requirements management and change control
+
+Requirements management maintains the correctness and accountability of requirements as goals, policies, technologies, and external conditions change. The controlled artifact may be a specification, repository, backlog, or combination. A **baseline** is an identified, reviewed version of agreed requirements; it does not freeze the world. Change control evaluates proposed modifications against the baseline and records decisions that affect cost, risk, scope, design, testing, documentation, or user commitments. NASA's requirements management guidance, for example, emphasizes bidirectional traceability, change review, and assessed impacts (NASA, n.d.).
+
+A minimally useful change record includes the requesting stakeholder, affected IDs, reason, urgency, proposed behavior, alternative options, change impact, implementation owner, approving authority, decision date, and new baseline version. A status workflow might be `proposed → analyzed → approved/rejected → implemented → verified → closed`. No state should be inferred from the presence of a code commit alone: implementation does not establish that a finance-policy owner approved the new behavior.
+
+**Figure 5.8. Evidence-based change-control workflow.**
+
+```mermaid
+flowchart TD
+  A[Change request CR-005] --> B[Identify impacted requirements]
+  B --> C[Analyze risk, cost, interfaces, tests]
+  C --> D{Authorized decision}
+  D -->|Reject| E[Document rationale]
+  D -->|Approve| F[Version baseline and backlog]
+  F --> G[Implement and verify]
+  G --> H[Record evidence and closure]
+```
+
+Suppose a revised finance policy permits a partial refund while an invoice remains partially paid. This is not a local change to one button. It may alter the invoice state machine, accounting rules, gateway contract, reconciliation report, refund approval thresholds, security permissions, help text, and regression tests. An impact analysis should traverse both direct references and **indirect dependencies**, including requirements that share the same definitions or data entities. The change-board's role is to authorize an informed trade-off, not simply to vote on a feature.
+
+**Table 5.11. Example change-impact record for CR-005 (hypothetical).**
+
+| Affected item | Nature of change | Required evidence |
+|---|---|---|
+| UPS-DR-004 | Finance rule extends partial-refund eligibility | Signed policy clarification |
+| UPS-FR-022 | Refund workflow adds partially paid state | Scenario and acceptance tests |
+| UPS-INT-006 | Provider partial-refund handling reviewed | Interface test evidence |
+| UPS-QR-008 | Audit trail contains amount and approver link | Audit-log inspection |
+| UPS-TC-041 | Regression scenarios extended | Test execution result |
+
+Not every organization requires a formal committee for every change. A product owner may approve small scope changes within a documented authority boundary, while security or compliance owners retain veto rights for their controls. The process should be proportionate, auditable, and timely. Excessive bureaucracy encourages workarounds; ungoverned change creates invisible technical debt and contested accountability.
+
+A strong lifecycle closes the loop: after approval, update the requirements baseline, dependent test plan, training material, interface contracts, and user-facing support guidance; after release, monitor whether the changed requirement achieves the intended outcome. A requirement is not truly managed if its identifier survives but its evidence, rationale, and dependencies disappear.
+
+## 5.16 Requirements traceability
+
+**Traceability** is the ability to follow a requirement backward to its originating need, policy, or decision and forward to its decomposition, design, implementation, test, deployment, and operational evidence. **Bidirectional** traceability enables both impact analysis (“What could change if this policy changes?”) and completeness checking (“What user or policy need justifies this implementation?”). A traceability link is a claim that must be maintained; a large matrix filled with stale links provides false confidence.
+
+Represent the engineering artifact system as a directed graph `G = (V, E)`, where vertices `V` are goals, requirements, decisions, code units, tests, and evidence records, and edges `E` represent explicitly typed relationships such as “derives from,” “implements,” “verifies,” or “constrains.” A path in the graph provides a candidate impact route. Reachability can be computed with breadth-first search (BFS) in time `O(|V| + |E|)` for an adjacency-list representation, where `|V|` is the number of vertices and `|E|` is the number of links. However, reachable does not mean necessarily affected: each edge must have valid semantics, and an impact decision still requires human interpretation.
+
+**Figure 5.9. Bidirectional traceability paths for authorization and settlement.**
+
+```mermaid
+flowchart LR
+  A[Student need] --> B[UPS-FR-019 status query]
+  C[Privacy obligation] --> D[UPS-SEC-003 access restriction]
+  B --> E[Invoice API]
+  D --> E
+  E --> F[Contract test TC-021]
+  D --> G[Security test TC-054]
+  F --> H[Release evidence]
+  G --> H
+```
+
+**Table 5.12. Requirements Traceability Matrix (RTM), excerpt.**
+
+| Requirement | Upstream source | Design/component | Verification evidence | State |
+|---|---|---|---|---|
+| UPS-FR-014 | Finance settlement policy | Settlement event handler | TC-012 replay and failure tests | Proposed |
+| UPS-FR-019 | Student balance visibility goal | Invoice query API | TC-021 role-based query tests | Draft |
+| UPS-SEC-003 | Privacy/access-control policy | Authorization guard | TC-054 unauthorized cross-account tests | Draft |
+| UPS-QR-006 | Service responsiveness goal | API and infrastructure | PT-006 load-test report | Proposed |
+| UPS-DR-004 | Finance refund rule | Refund state policy | TC-041 partial-refund tests | Under review |
+
+Traceability coverage metrics require carefully defined denominators. Suppose 40 approved requirements exist and 34 have at least one linked test. **Test-link coverage** is `34 / 40 × 100% = 85%`. This is *not* proof that 85% of behavior is correct: tests may be superficial, stale, or failing, and one test may cover only a fragment of the required behavior. Other useful measures include orphan-requirement counts, unapproved change count, evidence freshness, and coverage of critical requirement classes. Each metric should support review decisions rather than reward superficial linking.
+
+A practical RTM can begin as a spreadsheet, but larger projects benefit from work-item IDs, versioned links, repository metadata, and automated reports. Traceability should extend to negative tests and failure scenarios, especially in finance, healthcare, and safety-sensitive systems. A test named `test_payment` is a poor evidence link; a test proving that replayed settlement callbacks cannot double-post the same invoice is much more informative. The goal is defensible lineage, not decorative hyperlink density.
+
+**Chapter-level synthesis.** The 16 subsections form a coherent chain: determine what stakeholders actually need, distinguish requirements from solutions, express functions and quality attributes precisely, reconcile competing constraints, record them in a controlled SRS, validate against reality, and manage the evidence through change. Requirements engineering succeeds when a project can explain both *why* a requirement exists and *how* fulfillment will be demonstrated. This chapter's methods prepare the system models of Chapter 6 and the acceptance/BDD practices of Chapter 7.
+
+## Integrated case study: A university payment service with conflicting definitions of success
+
+**Teaching scenario—entirely hypothetical.** The university has 24,000 students and three payment channels: card, bank transfer, and in-person cashier. Its finance team wants a portal that reduces manual inquiries; the registrar wants enrollment status to update quickly; students want proof that a payment has been received; and the security team requires strict account isolation. The project begins with a one-line request: “Build a reliable online payment system before registration.” That statement does not define a usable release scope.
+
+**Step 1—Identify stakeholders and context.** An initial boundary map includes students, authorized financial officers, an identity service, a payment provider, a student information system, and the university general ledger. Gateway transaction authorization is external to UPS; settlement recognition is the responsibility of the university. The finance lead confirms that a browser redirect is not authoritative settlement evidence. The registrar clarifies that a *temporary registration hold* may be lifted only according to approved policy, not simply because a user clicked “Pay.”
+
+**Step 2—Collect contrasting evidence.** Interviews produce demand for instant feedback. Observation reveals staff copying gateway reference numbers into a reconciliation workbook. A screen-reader demonstration exposes a payment-state alert that is not announced. A provider contract review identifies asynchronous settlement callbacks, at-least-once callback delivery, and a retry strategy. The requirements engineer records these as separate evidence items rather than immediately choosing one database or notification technology.
+
+**Step 3—Analyze and specify.** The team agrees that the user interface will show `PENDING` after initiation, `SETTLED` only after authenticated confirmation, and `REVIEW_REQUIRED` when a reconciliation exception is found. A minimal state contract forbids silently treating a missing callback as payment success. Requirements are decomposed into invoice read authorization, validated callback handling, immutable settlement evidence, receipt delivery, reconciliation reports, and recovery behavior. Each is assigned an owner and a test approach.
+
+**Step 4—Resolve conflict and establish release gates.** Finance requires a daily discrepancy report; students want receipt retrieval and understandable status; security requires negative authorization tests; accessibility reviewers require a keyboard-operable workflow. The group prioritizes receipt retrieval among discretionary features but refuses to downgrade account isolation or tamper-evident transaction evidence. A release is blocked when a mandatory control lacks passing evidence, regardless of other features delivered.
+
+**Step 5—Validate through concrete scenarios.** In the first scenario, a student completes the browser flow but the gateway callback is delayed: the status remains `PENDING`, with a meaningful explanation. In the second, a gateway sends the same authenticated callback twice: there is only one ledger settlement effect. In the third, an authenticated student attempts to retrieve someone else's invoice: no sensitive data is disclosed. In the fourth, a finance operator reconciles unmatched settlement records and records a documented decision. Each scenario is linked to source goals, requirements, and tests. **No claim is made that the fictional implementation exists or that the example system has achieved these targets.**
+
+**Table 5.13. Case-study release evidence and ownership.**
+
+| Requirement family | Acceptance evidence | Responsible reviewer | Gate type |
+|---|---|---|---|
+| Settlement integrity | Duplicate-event and reconciliation tests | Finance + engineering | Mandatory |
+| Account isolation | Cross-account authorization tests | Security | Mandatory |
+| Status clarity | Student journey walkthrough | Product owner | Release acceptance |
+| Performance | Recorded load-test distribution | Operations | Defined SLO gate |
+| Accessibility | Screen-reader and keyboard review | Accessibility reviewer | Accessibility gate |
+
+The case illustrates a broader principle: requirements engineering succeeds when seemingly incompatible requests are recast as coherent states, responsibilities, and measurable evidence. It does not succeed by persuading stakeholders to accept an attractive but untestable promise.
+
+## Technical laboratory 5A: Requirements quality inspection
+
+**Objective.** Inspect a small requirement set, classify defects, rewrite atomic requirements, and develop corresponding verification evidence. **Estimated instructional effort:** one supervised laboratory plus a follow-up review. **Prerequisites:** Sections 5.1–5.14 and access to a spreadsheet or requirements repository. No live accounts or financial data are needed.
+
+**Input requirement set—intentionally defective:** `R-01` “Payments should be quick.” `R-02` “Finance can refund any payment whenever required.” `R-03` “Use strong security and show all student invoices.” `R-04` “The system must always work.” `R-05` “Use microservices to make the system scalable.” These statements contain ambiguous measures, unbounded actor authority, contradictory privacy assumptions, impossible absolutes, and unjustified implementation commitments.
+
+**Tasks.** (1) Label each statement as user goal, proposed system requirement, domain constraint, quality requirement, or technology decision; state where more than one category is mixed. (2) For every defect, propose a question for a named stakeholder. (3) Rewrite at least seven atomic requirements, including a measurable API performance scenario and a negative authorization rule. (4) Add stable IDs, sources, rationale, status, acceptance method, and dependencies. (5) Produce at least three positive tests and three negative tests. (6) Record unresolved assumptions in an issue log rather than inventing institutional policy.
+
+**Required submission.** A two-page analysis, a requirements table, an annotated review checklist, and a decision log. Peer-review another team's revised requirements and identify one hidden ambiguity that cannot be resolved by writing style alone.
+
+**Rubric, 100 points.** Classification accuracy 15; clarity and atomicity 20; quality-attribute measurability 15; domain and security reasoning 20; traceability and acceptance evidence 20; professional presentation 10. No points should be awarded for fabricating a policy approval.
+
+## Technical laboratory 5B: Traceability and change-impact analysis using Python
+
+**Objective.** Implement a small, testable impact-analysis function over a directed graph of requirements artifacts. The exercise demonstrates graph reachability, not a replacement for professional impact assessment. Students work entirely with fictional IDs.
+
+**Listing 5.1. Minimal dependency graph traversal (Python 3.11+).** The adjacency mapping expresses an original small teaching dataset; a returned node is a *candidate* for impact review, not proof of a necessary change.
+
+```python
+from collections import deque
+
+DEPENDENCIES = {
+    "POLICY-REFUND": ("UPS-DR-004",),
+    "UPS-DR-004": ("UPS-FR-022", "UPS-QR-008"),
+    "UPS-FR-022": ("RefundService", "TC-041"),
+    "UPS-QR-008": ("AuditEvent", "TC-052"),
+    "RefundService": ("TC-041",),
+    "AuditEvent": ("TC-052",),
+    "TC-041": (),
+    "TC-052": (),
+}
+
+
+def impacted_items(source, graph=DEPENDENCIES):
+    """Return sorted reachable artifact IDs, excluding the starting ID."""
+    if source not in graph:
+        raise KeyError(f"Unknown artifact: {source}")
+    seen = {source}
+    queue = deque([source])
+    while queue:
+        node = queue.popleft()
+        for child in graph[node]:
+            if child not in graph:
+                raise ValueError(f"Unregistered dependency: {child}")
+            if child not in seen:
+                seen.add(child)
+                queue.append(child)
+    seen.remove(source)
+    return sorted(seen)
+
+
+if __name__ == "__main__":
+    print(impacted_items("POLICY-REFUND"))
+```
+
+The example uses a queue for breadth-first traversal and a `seen` set to prevent revisiting nodes when a graph contains cycles. It raises an error for an unknown source or unregistered target instead of silently omitting evidence. The running time is `O(|V| + |E|)` over the reachable part of the graph; storage is `O(|V|)` in the worst case. The sorted output is deterministic and suitable for a simple regression assertion.
+
+**Listing 5.2. Unit tests for the original traversal example.**
+
+```python
+import unittest
+
+
+class ImpactAnalysisTests(unittest.TestCase):
+    def test_root_reaches_finance_and_tests(self):
+        result = impacted_items("POLICY-REFUND")
+        self.assertIn("UPS-FR-022", result)
+        self.assertIn("TC-041", result)
+        self.assertIn("TC-052", result)
+
+    def test_leaf_has_no_downstream_nodes(self):
+        self.assertEqual(impacted_items("TC-041"), [])
+
+    def test_unknown_source_fails_closed(self):
+        with self.assertRaises(KeyError):
+            impacted_items("DOES-NOT-EXIST")
+
+    def test_unregistered_target_is_reported(self):
+        broken = {"R-1": ("MISSING",)}
+        with self.assertRaises(ValueError):
+            impacted_items("R-1", broken)
+
+    def test_cycles_do_not_repeat_nodes(self):
+        cyclic = {"A": ("B",), "B": ("A", "C"), "C": ()}
+        self.assertEqual(impacted_items("A", cyclic), ["B", "C"])
+
+
+if __name__ == "__main__":
+    unittest.main()
+```
+
+**Execution.** Save Listings 5.1 and 5.2 together in `impact_analysis.py`, then run `python impact_analysis.py` to execute the unit tests. For exploratory traversal, import the module and call `impacted_items("POLICY-REFUND")`. Expected output from the traversal includes `UPS-DR-004`, `UPS-FR-022`, `UPS-QR-008`, `RefundService`, `AuditEvent`, `TC-041`, and `TC-052` in sorted order. It does not score risk or approve a requirement change.
+
+**Extension tasks.** (1) Add edge types (`implements`, `verifies`, `derived-from`) and filter traversal by relationship semantics. (2) Detect orphaned requirements and tests. (3) Flag approved requirements with no verification record. (4) Provide a human-review note for every reached item. (5) Discuss how versioned data, access control, audit logging, and identifier reuse can undermine traceability if not governed.
+
+**Rubric, 100 points.** Correct graph implementation and error handling 25; automated tests 20; sound requirement-ID model 15; thoughtful impact report 20; limitations and security discussion 10; reproducible execution instructions 10. Python tests prove only the behavior encoded in those tests; they do not validate a real requirements repository.
+
+## Applied research and design assignments
+
+**Assignment 5R—Requirements under institutional change.** Compare how a sequential procurement contract and an Agile subscription-service team baseline requirements and approve changes. Identify two conditions that should remain mandatory in either arrangement. Support the analysis with original examples and at least three primary sources, including a requirements standard or institutional policy example. Do not reproduce proprietary contract language.
+
+**Assignment 5D—SRS design studio.** Draft a versioned SRS excerpt for a campus appointment-booking service, containing one business goal, three user requirements, six functional requirements, four measurable quality requirements, two domain rules, three exception scenarios, and a traceability map linking every requirement to a stakeholder source and an acceptance method. Conduct a simulated change-control review and explain one rejected design assumption.
+
+## Chapter summary
+
+Requirements engineering converts incomplete organizational intentions into explicit, reviewable, versioned obligations and evidence. Useful requirements distinguish what stakeholders need from how engineers might implement it; establish functional triggers and outcomes; specify quality in measurable operating contexts; account for domain policies and affected groups; and remain understandable to both technical and nontechnical reviewers. Elicitation methods should be chosen to reveal complementary evidence; conflict resolution must acknowledge actual decision authority; prioritization must respect mandatory gates; and specifications must expose uncertainty rather than conceal it. Validation evaluates whether the right problem is described, while verification checks whether specifications are well formed. Baselines and traceability make changes inspectable across goals, requirements, design, tests, and operational acceptance. Together these practices reduce avoidable rework without claiming that uncertainty or change can be eliminated.
+
+## Review, examination, and assessment questions
+
+**Multiple choice (select one best answer).**
+
+**Q5.1.** Which statement is primarily a measurable system requirement? A. “Improve student confidence.” B. “Use a trendy framework.” C. “At 120 requests/second, 95% of invoice queries shall complete within 800 ms at the specified API boundary.” D. “Build an excellent website.”
+
+**Q5.2.** In a requirements review, an authorized finance official disputes the meaning of “settled.” The most suitable next action is: A. choose a definition in code; B. confirm the domain policy and update the glossary; C. remove the requirement; D. assign a smaller story point value.
+
+**Q5.3.** A student requests another student's invoice by altering an identifier. Which requirement family is most directly exercised? A. decorative layout; B. account authorization; C. product branding; D. report sorting.
+
+**Q5.4.** What is the principal purpose of bidirectional traceability? A. eliminate all changes; B. prove that all tests pass; C. follow needs into downstream evidence and changes back to sources; D. replace stakeholder validation.
+
+**Q5.5.** Which item is not a defensible automatic release gate? A. required access-control test; B. mandatory financial reconciliation control; C. unvalidated value score for a convenience feature; D. agreed safety constraint.
+
+**Short answers and explanations.**
+
+**Q5.6.** Distinguish a stakeholder goal, a user requirement, a system requirement, and a design choice using a receipt-download example.
+
+**Q5.7.** Why can a stakeholder interview be accurate but incomplete? Give two complementary elicitation methods.
+
+**Q5.8.** Explain why “99.9% available” requires an observation period, calculation rule, and exclusions before it is a usable requirement.
+
+**Q5.9.** State the difference between requirements validation and requirements verification and give one activity for each.
+
+**Q5.10.** What fields make a requirement record auditable when it is changed six months later?
+
+**Analytical and numerical problems.**
+
+**Q5.11.** Calculate the downtime allowance implied by 99.95% availability over a 30-day month, assuming no exclusions. State why the number is not a complete SLO.
+
+**Q5.12.** A requirement register contains 80 approved requirements; 70 have a test link, and 62 have current passing evidence. Calculate link coverage and current-evidence coverage. Explain why neither proves product correctness.
+
+**Q5.13.** Two candidate features have hypothetical cost-of-delay and size scores `(32, 8)` and `(18, 3)`. Rank them by ratio, then state two reasons the delivery order might differ.
+
+**Q5.14.** Analyze the ambiguity of “All payments shall be posted immediately” under asynchronous gateway callbacks. Draft two atomic alternatives.
+
+**Q5.15.** A finance rule changes the partial-refund threshold. Identify at least six artifact types potentially affected and explain the change-approval path.
+
+**Design and programming.**
+
+**Q5.16.** Write a decision table for refunds based on authorization, settlement state, policy limit, and approval threshold.
+
+**Q5.17.** Design a short, privacy-conscious interview plan for students using low-bandwidth mobile devices.
+
+**Q5.18.** Extend Listing 5.1 to label each graph edge by relationship type and exclude informational edges from an impact traversal.
+
+**Q5.19.** Construct a small SRS fragment specifying an authenticated invoice query, a negative access condition, and a timeout or latency scenario.
+
+**Q5.20.** Develop an acceptance scenario for an event that is authenticated but references an invoice that does not exist.
+
+**Cases, evaluation and critical thinking.**
+
+**Q5.21.** A project leader says “Agile teams do not need an SRS.” Evaluate the claim without assuming that all projects need the same document form.
+
+**Q5.22.** A survey finds that 85% of respondents want “one-click refunds.” Why might this not determine the final functional requirement?
+
+**Q5.23.** A prototype satisfies visible user stories but does not include audit retention. Explain which stakeholder and domain evidence was missed.
+
+**Q5.24.** Evaluate the risk of a traceability graph containing outdated or incorrectly typed links. Propose two controls.
+
+**Q5.25.** Formulate an ethically defensible elicitation strategy for a higher-education system serving students with disabilities, international payment channels, and temporary account suspensions.
+
+## Instructor answer guidance and sample solutions
+
+**A5.1–A5.5.** 5.1 C, because it specifies a workload, measured percentile and boundary; 5.2 B, since domain terminology must be owned and agreed; 5.3 B, because access control must enforce object-level authorization; 5.4 C, because trace links connect rationale and evidence in both directions; 5.5 C, because a discretionary score does not automatically become a mandatory release constraint.
+
+**A5.6.** A goal is to reduce payment-status uncertainty; a user requirement is the need to obtain a receipt; a system requirement specifies which authorized student can retrieve which settled receipt; a design choice selects storage, API framework or caching topology. Distinct evidence applies to each.
+
+**A5.7.** Interviews report remembered behavior and articulated needs, but do not necessarily reveal hidden workarounds or absent perspectives. Contextual observation and document/interface analysis are complementary; workshops reveal cross-team conflicts.
+
+**A5.8.** Without a specified denominator and exclusion rule, teams can disagree about which failed requests and maintenance windows count as unavailability. Identify the period, boundary, probe method, excluded events and critical windows.
+
+**A5.9.** Requirements verification checks specification properties such as unambiguous units and testability. Requirements validation checks whether requirements represent stakeholder and operational needs—for example through role-based walkthroughs or field prototypes.
+
+**A5.10.** ID, source, owner, rationale, statement/version, status, approval, affected dependencies, verification evidence, change request and decision rationale are appropriate minimum fields, extended by risk or policy references where needed.
+
+**A5.11.** `30 × 24 × 60 × (1 − 0.9995) = 21.6 minutes`. A complete target also defines what is measured, the denominator, critical periods, excluded events, and remedies.
+
+**A5.12.** Link coverage `70/80 = 87.5%`; current passing-evidence coverage `62/80 = 77.5%`. A link is not proof that a test is sufficient; a passing test covers only its asserted scenarios and may leave significant risks unexamined.
+
+**A5.13.** Scores are `32/8 = 4.0` and `18/3 = 6.0`; the second has the higher ratio. Dependencies and mandatory controls can override ratio order; uncertainty, risk, and capacity limits also matter.
+
+**A5.14.** “Immediately” lacks a time bound and confuses authorization with settlement. Acceptable alternatives define a `PENDING` status within an agreed response window after initiation and a `SETTLED` status only after authenticated confirmation. Required failure cases must also be specified.
+
+**A5.15.** Domain policy, refund functional requirement, interface contract, state model, ledger schema, audit rule, user interface, documentation and regression tests may change. Analyze, obtain accountable approval, version the baseline, implement, verify and record closure.
+
+**A5.16.** Strong answers enumerate combinations and a default deny/review row, specifying when an amount below a threshold can be approved by one role and when dual authorization applies. Exact values must come from an approved fictional policy supplied by the assignment, not invented as institutional truth.
+
+**A5.17.** Include participant sampling beyond confident smartphone users, permission and data-minimization rules, a non-leading task guide, observation of delays and alternatives, and accessible methods for collecting feedback.
+
+**A5.18.** Label edges with enumerated types, validate both source and target IDs, and traverse only relations that are relevant to the chosen impact question. Tests should cover cycles, orphan nodes, invalid relation labels and mixed edge types.
+
+**A5.19.** Credit is earned for stable identifiers, actor and object authorization, expected error behavior, workload and percentile for latency, and links to negative and performance tests.
+
+**A5.20.** The accepted signature should not imply acceptance of an unknown invoice. Require a non-settling error/quarantine path and audit evidence, with an explicit interface acknowledgment agreed with the provider.
+
+**A5.21.** Agile reduces unnecessary documentation, not the need for agreed behavior and accountable evidence. A versioned backlog plus cross-cutting SRS and executable acceptance tests can be more appropriate than an unmaintained monolith.
+
+**A5.22.** Survey preference may be uninformed about fraud, delayed provider settlement, legal obligations and accessibility. Validate underlying needs and constraints with finance, security, provider, and actual workflow evidence.
+
+**A5.23.** Finance, audit, privacy or compliance reviewers may be missing, and the domain retention obligation may never have been recorded. A visible prototype is insufficient evidence for nonvisual controls.
+
+**A5.24.** Stale links can mask missing tests or overstate impact. Controls include version-aware link validation, periodic orphan reports, typed relation schemas, mandatory review on changes, and evidence-expiration rules.
+
+**A5.25.** Include accessible interviews and prototypes, representative low-connectivity and international-payment scenarios, protected observation of sensitive workflows, a confidential feedback route, and explicit attention to users with lower organizational power. Evaluate policies separately from software preferences.
+
+---
+
+# Chapter 6. System Modeling and Formal Specification
+
+*Part II — Requirements Engineering and Software Modeling | Levels 1–3: Foundations, Applied Engineering, and Advanced Extension*
+
+## Chapter overview
+
+A requirements specification says what a system must accomplish; a model helps the team reason about what those requirements mean before implementation makes mistakes expensive. A payment platform can have a convincing screen mock-up while still allowing the same provider event to settle a fee twice, exposing one student's receipt to another, or losing its audit trail after a retry. None of those failures can be ruled out by a screen drawing. They require complementary models of boundaries, actors, information, time, responsibility, persistence, deployment, and permitted behavior.
+
+This chapter follows the hypothetical **University Payment Service (UPS)** developed in Chapter 5. A student selects an assessed invoice, is redirected to an external payment provider, and later receives a receipt after a verified provider event has been reconciled to the correct invoice. Finance staff investigate discrepancies; a registrar system owns student enrollment data; security and operations staff control deployment and audit access. These are teaching assumptions, not institutional policies or certified financial controls. We will progressively connect a context diagram to use cases, UML class and interaction models, data-flow and entity-relationship models, a transition-system specification, and executable checks. The goal is not to draw as many diagrams as possible. It is to make a small set of diagrams mutually consistent and useful for decisions and tests.
+
+**Learning outcomes.** After completing this chapter, the reader should be able to: (LO6.1) select an appropriate model for a stakeholder question; (LO6.2) identify a system boundary and trusted or untrusted interfaces; (LO6.3) develop and interpret use-case, class, object, sequence, activity, state, component, and deployment models; (LO6.4) distinguish UML from DFDs and ERDs; (LO6.5) derive invariants, preconditions, postconditions, and temporal properties; (LO6.6) construct a bounded transition-system checker and explain its limitations; and (LO6.7) check consistency and traceability across models and requirements.
+
+**Prerequisites.** Chapters 1–5; basic set notation and Boolean logic; elementary object-oriented programming; relational keys; and the ability to read short Python programs. Readers should understand requirements IDs and acceptance evidence from Chapter 5 before treating model assertions as verified business rules.
+
+**Modeling conventions.** The diagrams in this chapter are original teaching diagrams, not vendor certifications or fully interchangeable UML-tool exports. The editable Graphviz DOT source accompanies each figure. A figure labeled “UML-style” uses a simplified readable notation and is not a substitute for a standards-conformance check in a specialist UML tool. Financial amounts are integer cents and examples use fictional IDs.
+
+## 6.1 Introduction to software system modeling
+
+A **model** is a deliberately selective representation of a subject. A subway map suppresses street geometry to emphasize connectivity; a software context diagram suppresses code to show organizational and technical interfaces. The value of a model therefore depends on the **question** it answers. When a finance officer asks who can reverse a payment, an infrastructure deployment drawing is insufficient. When an operations engineer asks what happens after a regional outage, a class diagram is insufficient. Good modeling begins with scope, audience, level of abstraction, explicit assumptions, and a decision that the model will support.
+
+Models may be informal sketches, semiformal diagrams with defined syntax, or formal mathematical specifications with precise semantics. Their purposes include communication, documentation, risk identification, exploration of alternatives, implementation guidance, test generation, and sometimes automated verification. Modeling is not identical to documentation. A model can also be an executable artifact that rejects an invalid state or generates test cases. However, formal notation is valuable only if its assumptions match the real domain: proving the wrong payment policy faithfully offers little comfort.
+
+A practical set of viewpoints includes **context** (what is outside), **functional** (who needs which behavior), **structural** (which concepts and relationships exist), **behavioral** (how activities and states evolve), **information** (what is stored or moved), **implementation** (what runs where), and **contract** (which states and transitions are allowed). These views overlap intentionally but should not contradict one another. Figure 6.1 provides an orientation map.
+
+![Figure 6.1 — Complementary system-modeling viewpoints](mse_ch6_diagrams/fig_6_1.png)
+
+*Figure 6.1. A modeling portfolio. Different stakeholder questions select different viewpoints; shared requirements and trace links connect them. Diagram created for this chapter; editable DOT source supplied.*
+
+For the UPS, a minimal model inventory might contain a context diagram for an external payment provider, an authorization use case for student receipt access, a state machine for invoice settlement, a sequence diagram for callbacks, an ERD for ledger integrity, and a deployment diagram for service boundaries. Resist a default “diagram for every noun” habit: duplicate diagrams that no one maintains become inconsistent liabilities. Adopt one diagram only when it makes an assumption observable or a decision testable.
+
+| Table 6.1 — Modeling question | Primary model | Important limitation |
+|---|---|---|
+| What is inside the application boundary? | Context diagram | Does not describe detailed internal behavior |
+| Who initiates a payment-related goal? | Use-case model | Not a complete design or authorization policy |
+| Which concepts and associations exist? | Class model | Does not show time or state transitions |
+| In what order do services exchange messages? | Sequence diagram | Represents selected scenarios, not all possible runs |
+| Which states and transitions are legal? | State machine and formal contract | Depends on completeness of assumed events |
+| Where are secrets and data stored or processed? | DFD and deployment view | May require separate threat analysis |
+| How are records related? | ERD | Does not by itself enforce transaction workflow |
+
+**Engineering rule:** write a one-sentence purpose under every figure. Reviewers should be able to say whether its purpose was achieved. The next sections turn this portfolio into increasingly precise representations.
+
+## 6.2 Context models
+
+A **context model** identifies the system-of-interest, external actors and systems, interfaces, and the division of responsibility. Its strongest feature is what it prevents: silently assuming that external services are under local control. In the UPS, the payment provider owns authorization and settlement messaging according to a separate contract. The university service owns invoice reconciliation and receipt access control. The registrar owns student enrollment records, while finance staff own reconciliation policy. Context boundaries should therefore be drawn around organizational as well as technical authority.
+
+![Figure 6.2 — University Payment Service system context](mse_ch6_diagrams/fig_6_2.png)
+
+*Figure 6.2. Context model separating UPS from the student portal, registrar, payment provider, finance users, and notification service. Arrows describe information exchange, not blanket trust.*
+
+To develop a context model, identify the system purpose; enumerate stakeholders and external systems; list exchanged information; classify the direction of each exchange; assign an owner to each interface; and record trust, availability, latency, and privacy assumptions. A callback from an external provider is **untrusted input until its authenticity and relationship to a local invoice have been established**. Network location is not proof of trust. If an interface contract is unclear, represent the uncertainty explicitly rather than drawing an authoritative-looking arrow.
+
+Consider an asynchronous payment confirmation. The provider may send notifications out of order, retry duplicates, or deliver a late success after an operator has placed an invoice under review. A context diagram cannot resolve those cases, but it tells the team which interface contracts and roles are involved. A complementary interface register is more operationally useful than the diagram alone.
+
+| Table 6.2 — UPS interface | Data exchanged | Boundary control or unresolved question |
+|---|---|---|
+| Student portal → UPS | Authenticated invoice selection | Does UPS independently authorize invoice ownership? |
+| UPS ↔ Payment provider | Payment request, signed status event | What constitutes authenticity, freshness, and idempotence? |
+| UPS ← Registrar | Student/invoice reference | Which system is authoritative for identity and enrollment? |
+| UPS → Notification service | Receipt-ready message | Can notifications disclose sensitive details or duplicate? |
+| Finance user ↔ UPS | Reconciliation action and reports | Which actions require separation of duties? |
+
+A context diagram is often confused with a **level-zero DFD**. The former emphasizes system boundary and neighbors; the latter emphasizes transformations and flows of data. The two can use similar boxes and arrows, but their review criteria differ. A sound context review asks: are any stakeholders missing, are interfaces owned, are external dependencies recognized, and is the boundary suitable for security and operational analysis?
+
+## 6.3 Use-case modeling
+
+A use case describes a goal-oriented interaction between an **actor** and the system-of-interest. An actor is a role in a relation to the system, not necessarily a person: the payment provider may be a supporting external actor. UML use-case diagrams are deliberately concise; prose specifications supply preconditions, main success scenarios, alternatives, and guarantees. The terms «include» and «extend» carry specific UML meanings and should not be used merely to group related features (Object Management Group [OMG], 2017).
+
+For UPS, students want to *view eligible invoices*, *start a payment*, and *retrieve an authorized receipt*. Finance staff want to *investigate unmatched events* and *approve controlled adjustments*. The provider sends an event but does not gain permission to view students’ financial histories. A use-case diagram communicates goals and system scope, not the full security design.
+
+![Figure 6.3 — Actors, goals, and system boundary](mse_ch6_diagrams/fig_6_3.png)
+
+*Figure 6.3. Simplified UML-style use-case model. Associations connect actors to system goals; authorization constraints are specified separately.*
+
+A fully written **UC-03: Retrieve settled receipt** illustrates the difference between diagram and specification. Primary actor: authorized student. Trigger: the student requests a receipt for an identified invoice. Preconditions: the user has an authenticated identity and the invoice exists. Main flow: UPS checks student-to-invoice authorization, checks the invoice’s settled state, loads an immutable receipt reference, records access metadata according to policy, and returns a readable receipt. Alternate A1: unknown invoice returns a non-disclosing response. Alternate A2: invoice not settled returns a pending status rather than a receipt. Alternate A3: audit storage unavailable follows the institution’s explicitly approved fail-closed or degraded-service policy; the example does not assume one. Postconditions: invoice settlement remains unchanged; no unauthorized content has been disclosed.
+
+Notice that a “happy path” use case still requires negative paths. Test design follows the alternatives, and the authorization decision remains in server-side behavior even if a UI hides the receipt button. A common modeling error is to place persistence calls or database table names directly inside high-level actor goals. Such detail belongs in lower-level interaction or design models. Another error is to model “log in” as the obligatory goal for every activity, which confuses an authentication precondition with the value an actor seeks. Authentication may itself be a use case for a different audience, but must be consciously scoped.
+
+In review, compare use cases with Chapter 5 requirement IDs. Each mandatory observable capability should have a path to at least one goal and acceptance scenario. A use case alone does not prove that two actors cannot collude or bypass business rules; this concern motivates structural and behavioral models.
+
+## 6.4 Structural modeling
+
+Structural models identify elements and their relatively persistent relationships. In object-oriented analysis these may be domain concepts, types, attributes, associations, multiplicities, generalizations, and dependencies. A **domain model** represents business meaning; a **design model** adds implementation responsibilities and technology-facing abstractions. Mixing the two without annotation invites accidental commitments: a domain association between Invoice and PaymentAttempt does not necessarily require a direct foreign-key design or an ORM collection property.
+
+The UPS structural vocabulary begins with `Student`, `Invoice`, `PaymentAttempt`, `ProviderEvent`, and `Receipt`. An invoice is assessed for a student; payment attempts correspond to attempts to settle an invoice; provider events describe externally observed facts; and a receipt is issued only after an authorized reconciliation decision. These relationships have important cardinalities. One invoice may have multiple attempts, because a user can fail and retry. But a policy must control whether multiple successful attempts can create more than one settled outcome. Multiplicity permits data structure; invariants constrain acceptable state.
+
+Structural refinement proceeds by identifying nouns in requirements, removing duplicate synonyms, assigning business identifiers, selecting meaningful associations, and asking ownership questions. Are receipts replaceable or append-only? Does a provider event identify a payment attempt or an invoice? Which identifier is known before a payment begins? For every relation consider multiplicity, optionality, uniqueness, lifecycle, and potential information disclosure. A line without explicit multiplicity is often merely an unfinished thought.
+
+The distinction between **aggregation** and **composition** is especially important. UML composition implies stronger whole–part ownership and lifecycle constraints than a plain association; not every foreign key is composition. If an archived provider event must survive an invoice closure for audit, deleting its parent must not automatically erase the evidence. A model should capture the chosen retention invariant, rather than relying on a visually attractive diamond.
+
+| Table 6.3 — Conceptual element | Identity | Main responsibility | Invariant to verify |
+|---|---|---|---|
+| Invoice | invoice_id | Amount owed and settlement status | Nonnegative monetary value; owned by one student |
+| PaymentAttempt | attempt_id | A single provider interaction | Identified attempt belongs to one invoice |
+| ProviderEvent | provider_event_id | Evidence of provider status message | Exact event ID processed at most once |
+| Receipt | receipt_id | Proof of authorized settled invoice | References a settled invoice and authorized principal |
+| Student | student_id | Domain identity referenced by invoice | Authorization resolved server-side |
+
+## 6.5 Behavioral modeling
+
+A behavioral model explains how a system responds over time. The central insight is that a correct **state** is not enough: a sequence of individually reasonable operations may violate a cross-step rule. Suppose a valid success event arrives twice. Two independent handlers each see an unsettled invoice, then both issue a receipt. The structural schema may allow all those rows, but the behavior violates exactly-once settlement. Behavioral modeling makes the transition conditions, side effects, and concurrency assumptions explicit.
+
+For UPS, consider a simplified invoice lifecycle: `ASSESSED → PAYMENT_PENDING → SETTLED`, with independent branches for `REVIEW_REQUIRED` and `CANCELLED`. A transition is triggered by an event, checked against a guard, and may produce an action. A **guard** is a Boolean condition on the current state and event. An invariant must hold before and after every accepted transition, while a temporal property describes what may or must eventually happen over executions.
+
+A useful distinction is between a **scenario model** and a **state-space model**. A sequence diagram can show the expected order in one successful provider callback. A state machine tries to characterize the set of valid transitions for *all relevant* callbacks. A use-case alternative that says “duplicate callback is ignored” should become a state-machine self-transition or a deduplication guard, and ultimately an executable test. This is how modeling stops being decorative.
+
+Race conditions require additional assumptions. If handler A and handler B can update the same invoice concurrently, a guard evaluated outside the commit boundary may be invalid by the time the update occurs. A correct behavioral model must include atomicity or conditional writes, not merely a drawing in which events arrive one at a time. Formal specification in §6.16 makes this issue precise.
+
+## 6.6 Unified Modeling Language (UML)
+
+The **Unified Modeling Language**, maintained by OMG, is a standardized graphical modeling language that provides a family of structural and behavioral diagram types. The OMG specification lists UML 2.5.1 as a formally published version (OMG, 2017). UML defines modeling constructs and semantics; it does not prescribe one particular development process, an implementation language, or a guarantee that a generated program will be correct. UML is useful in agile teams when focused diagrams resolve communication problems, just as it is useful in plan-driven assurance environments that require stable traceable artifacts.
+
+UML diagrams can be broadly grouped as **structure diagrams** (for example class, object, component, deployment) and **behavior diagrams** (for example use case, activity, state machine and interaction diagrams including sequence). A diagram type is a viewpoint, not a different system. A class diagram showing that one Invoice has many PaymentAttempts should agree with the objects shown in an example snapshot and the messages that create attempts in the interaction model.
+
+Models also have **levels of precision**. A whiteboard may omit navigability and multiplicity for readability; an analysis class diagram should state conceptual cardinalities; a design diagram may add interfaces and operation signatures. Label a sketch “conceptual” if you have intentionally simplified UML semantics. When semantics matter—for instance whether a final state is a UML activity final node or a flow final node—use the notation accurately and verify with the normative specification or a conforming modeling tool.
+
+UML is not a universal umbrella. Data Flow Diagrams are a separate process/data-flow notation, and ERDs are a family of information-modeling notations. UML class diagrams and ERDs overlap but are not interchangeable: operations, inheritance and object responsibilities typically matter in UML class models, whereas keys, referential integrity and relational normalization matter in ERDs. UML sequence diagrams are not complete API contracts without failure cases, payload definitions and security assumptions. The most honest diagram is the one that specifies exactly what it shows and what it leaves out.
+
+## 6.7 Class diagrams
+
+A class diagram represents classes and relations among them. An **attribute** holds data on an instance, an **operation** describes an available responsibility, and an **association** expresses a relationship. Multiplicity appears at the end of an association and states how many instances may participate from the opposite end. Visibility such as `+` public and `−` private is a design-level concern, but a domain model may omit it. In UML notation, association, generalization, realization, dependency, and composition carry different semantics; do not use a generic arrow to imply all five.
+
+![Figure 6.4 — Core payment domain class model](mse_ch6_diagrams/fig_6_4.png)
+
+*Figure 6.4. Conceptual class model with explicit 1-to-many relationships. Attributes and cardinalities are illustrative; business invariants remain in a separate specification.*
+
+For example, `Invoice(ident, student, amount, status)` has associated `PaymentAttempt` objects. One `PaymentAttempt` may receive several `ProviderEvent` objects because providers can send a pending status followed by a final status or retry a message. A `Receipt` points to one `Invoice`, and the local design imposes **at most one active receipt per settled invoice**. That latter rule is stricter than a mere zero-or-one association if historical superseded receipts must also be kept, and should be refined with clear statuses or unique keys.
+
+A design review should test both cardinalities and time-dependent claims. A model with `Invoice 1 ─ 0..* PaymentAttempt` is compatible with retries, but does it forbid two attempts from settling the invoice? Not by itself. A relational unique constraint on a settlement ledger entry combined with an atomic transition may protect the invariant; precise rules are in the behavioral and formal model. Model readers should not infer that an attribute named `status` enforces legal transitions automatically.
+
+A further caution concerns **derived values**. A “balance” attribute may be calculated from ledger events rather than stored. If both a stored balance and event ledger exist, the model must identify the source of truth and correction strategy. Otherwise cross-view consistency will fail even when every class appears well designed.
+
+## 6.8 Object diagrams
+
+An object diagram is a snapshot of **instances and links** at a particular moment, not a template of possible instances. It helps expose ambiguity that hides inside a class diagram. The model might permit multiple attempts per invoice, but what exact relationship exists after a failed attempt followed by a successful retry? Which provider event is linked to which attempt, and where is the receipt?
+
+![Figure 6.5 — Object snapshot after successful retry](mse_ch6_diagrams/fig_6_5.png)
+
+*Figure 6.5. Simplified UML-style object snapshot at a chosen instant. One invoice has two attempts; only the successful attempt is associated with a settled outcome.*
+
+At time *t*, suppose `inv-014:Invoice` has `status=SETTLED`, `a-1:PaymentAttempt` has `status=FAILED`, and `a-2:PaymentAttempt` has `status=SUCCEEDED`. A verified `e-57:ProviderEvent` belongs to `a-2`, while `r-014:Receipt` references the invoice. The snapshot makes it easy to challenge two errors: attaching event `e-57` to `a-1` by a stale request identifier, and creating a receipt before the success event is verified. Neither error is visually obvious in an abstract class diagram.
+
+An object diagram is valuable for fixtures, forensic case studies, and test-data design. It should state its time and assumptions. Because it is only one state, it cannot establish that **all** reachable states preserve the same relationships; exhaustive reasoning or bounded checking is still needed. Use contrasting snapshots (normal, duplicate event, disputed invoice, and out-of-order callback) when a single picture would conceal a failure mode.
+
+## 6.9 Sequence diagrams
+
+A sequence diagram describes interactions between lifelines over time. Messages are ordered primarily from top to bottom, but concurrency, asynchronous delivery, and separate services require careful interpretation. A *synchronous call* and an *asynchronous message* have different completion assumptions. UML provides fragments such as `alt`, `opt`, `loop`, and `par` to make conditional and parallel behavior explicit. A diagram illustrating one success path is not evidence that every error path is handled.
+
+![Figure 6.6 — Provider callback and receipt issuance sequence](mse_ch6_diagrams/fig_6_6.png)
+
+*Figure 6.6. Message timeline across external provider, webhook endpoint, verification boundary, persistence service and receipt component. Boxes depict an original sequence-style schematic; time flows downward.*
+
+The success scenario has seven meaningful steps. First, an untrusted provider event reaches the webhook endpoint. Second, the endpoint checks transport and message authenticity using the contracted mechanism. Third, the system resolves the event to a known payment attempt and invoice. Fourth, it enters a transaction or equivalent atomic conditional-write boundary. Fifth, it checks that the external event ID was not already processed and that the invoice transition is permitted. Sixth, it records reconciliation evidence and commits one settlement. Seventh, it emits a receipt-ready action through a reliable outbound mechanism such as a transactional outbox when applicable. The acknowledgment sent to the provider does not prove delivery of a student notification.
+
+A separate `alt` scenario must address invalid signatures, unknown attempts, duplicate events, disputed amounts, and concurrent callbacks. The diagram should say where rejection occurs and what evidence remains. Avoid representing a remote database operation as if it were part of one ACID transaction unless the deployment genuinely provides that transaction boundary. Likewise, merely writing “exactly once” on a diagram is not an implementation; usually the achievable goal is **exactly-once business effect** under specific idempotence and atomicity assumptions despite at-least-once message delivery.
+
+The sequence diagram creates test obligations: verify callback authenticity; confirm no unauthorized invoice can be settled; inject duplicate events; reorder statuses; fail between database commit and notification; and inspect whether the outcome is recoverable. The state-machine and data models must agree on each observed effect.
+
+## 6.10 Activity diagrams
+
+An activity diagram represents the flow of **activities, decisions, control tokens, and (when needed) objects** through a process. It is useful for workflows with branches, parallel tasks, and organizational responsibilities, especially where a single linear sequence hides coordination problems. Unlike a sequence diagram, it emphasizes flow and decision logic rather than messages exchanged between lifelines. UML distinguishes an activity final node from a flow final node: the former terminates the activity, while the latter terminates one path. That distinction matters if parallel work is still running when one branch finishes (OMG, 2017).
+
+Consider a payment-event reconciliation process. The workflow begins when an event arrives, authenticates its origin, validates identifiers and currency/amount information, checks whether the event has already been recorded, evaluates the allowed invoice transition, commits a result, and schedules downstream notification. Some events instead go to investigation. The diagram must make mutually exclusive guards meaningful: `[verified and matched]` versus `[invalid or unmatched]` is better than two arrows labeled “yes.” If parallel audit and notification jobs are triggered, the team must decide whether both are required for a success acknowledgment.
+
+![Figure 6.7 — Payment event reconciliation activity](mse_ch6_diagrams/fig_6_7.png)
+
+*Figure 6.7. Original activity-style process diagram with validation, decision guards and exception routing. It intentionally abstracts asynchronous notification handling.*
+
+Swimlanes can identify responsibilities such as provider integration, reconciliation service and finance review. They do not automatically indicate privilege boundaries or database transactions. An activity that says “check signature” still needs a detailed protocol and test. Because this process handles financial evidence, ambiguity about errors is consequential: a malformed event should not silently disappear, while a repeated valid event should preserve the first business outcome. Activity models become most useful when decision nodes correspond to clearly named requirements and measurable handling outcomes.
+
+A common anti-pattern is to replace every paragraph in a specification with a flowchart. A better method is to identify the few workflows whose branches, waits, retries, compensations, or concurrency are difficult to reason about in prose. Treat the resulting activity as a hypothesis to be checked against operational evidence and the state machine.
+
+## 6.11 State machine diagrams
+
+A state-machine diagram describes legal states and transitions of a modeled entity. A *state* represents a condition relevant to behavior, not necessarily one column in a database. A transition may have an event trigger, guard and effect. Initial and final pseudostates have defined UML meanings; a business entity in a long-lived `SETTLED` state need not be represented as an activity-final symbol. Hierarchical and orthogonal states can reduce complexity, but should not be added unless they clarify actual behavior.
+
+For UPS, choose invoice states `ASSESSED`, `PAYMENT_PENDING`, `SETTLED`, `REVIEW_REQUIRED` and `CANCELLED`. A successful callback must be **verified**, **matched**, and **allowed**. An invalid event should not cause settlement. A duplicate event ID must not create an additional settlement effect. In this chapter's simplified policy, a cancelled invoice cannot return to pending without a separately approved reopen procedure. These are requirements assumptions for the hypothetical teaching system, not universally applicable finance rules.
+
+![Figure 6.8 — Invoice lifecycle state machine](mse_ch6_diagrams/fig_6_8.png)
+
+*Figure 6.8. Invoice-state graph with guards and review path. A duplicate callback is handled as no new business effect; the exact event-ledger behavior is defined in the formal model.*
+
+State machines are especially effective at catching **missing transitions**. What happens if the provider sends success while an invoice is under review? Does a cancellation request race with a late success? Is a failed attempt allowed to leave the invoice in `PAYMENT_PENDING` while the student retries? Reviewers should list every event that might arrive for each relevant state, not merely the arrows already drawn. An event-state matrix can reveal unspecified behavior.
+
+| Table 6.4 — State | Verified success, matched amount | Duplicate event | Cancellation request |
+|---|---|---|---|
+| ASSESSED | Hold or investigate: no active attempt | No business effect | May cancel if policy permits |
+| PAYMENT_PENDING | Atomic transition to SETTLED | No additional settlement | Policy-dependent, race-safe |
+| SETTLED | No second settlement | No additional settlement | Adjustment process, not simple deletion |
+| REVIEW_REQUIRED | Hold for authorized reconciliation | No additional settlement | Policy-dependent review |
+| CANCELLED | Reject or investigate late success | No additional settlement | Already cancelled |
+
+The table is itself a review model. It exposes where policy is unspecified instead of guessing. The combination of diagram, matrix, and executable transitions is stronger than any single representation. Later, a model checker can enumerate reachable states and detect whether an ostensibly prohibited settlement is reachable.
+
+## 6.12 Component diagrams
+
+A component diagram describes replaceable or modular units and their **provided and required interfaces**. It sits between conceptual architecture and deployment. A component could represent a receipt generator, reconciliation engine, authorization service, webhook adapter, or event-ledger subsystem. UML supports components, ports, interfaces, and assembly/delegation connectors; a simple box-and-arrow schematic is useful for communicating dependencies but should be labeled a simplified component view when formal notation is omitted.
+
+![Figure 6.9 — UPS component responsibilities and interfaces](mse_ch6_diagrams/fig_6_9.png)
+
+*Figure 6.9. Component view separating gateway integration, reconciliation rules, ledger storage, receipt issuance, and notification. An interface arrow indicates dependency, not implicit authorization.*
+
+An important design question is where business decisions live. If the webhook adapter directly updates `Invoice.status` and the student portal also updates it through a separate path, then the system has multiple sources of state-transition policy. A component view makes that duplication visible. Centralizing the transition policy in a reconciliation domain component may improve consistency, provided it does not create an unnecessary bottleneck or conceal actual distributed ownership.
+
+Interfaces should be specified using operations, contracts and failure behavior rather than component names alone. For example, `record_verified_event(event)` returns one of `APPLIED`, `DUPLICATE`, `REVIEW`, or `REJECTED`; it must not claim `APPLIED` before the corresponding durable state change. Receipt creation requires an immutable settlement reference and an authorization check when exposed to students. A notification component may retry delivery but must not decide whether payment actually settled.
+
+Component models aid **dependency-risk analysis**. If every component calls the registrar for each request, a registrar outage may block receipt access even when already settled receipts are cached. If the student portal can reach ledger storage directly, least-privilege boundaries may be violated. Review component dependencies alongside data flows and deployment realities. The intent is to assign accountability and contracts, not to mandate a microservice for every concept.
+
+## 6.13 Deployment diagrams
+
+A deployment diagram connects software artifacts and execution environments. Its nodes can represent hardware devices or execution environments; artifacts are deployed to nodes and communication paths link nodes. It answers: where does each service execute, which network boundaries does it cross, where do durable records reside, and which operational assumptions can invalidate a model? UML defines deployment-related constructs, but exact cloud vendor icons and product labels are optional and may be misleading when an architecture is still hypothetical.
+
+![Figure 6.10 — Logical deployment with trust boundaries](mse_ch6_diagrams/fig_6_10.png)
+
+*Figure 6.10. Vendor-neutral deployment schematic. External internet/provider, edge/API, application services, database and outbound queue are separated by logical boundaries. It is not a certified cloud reference architecture.*
+
+For UPS, the public edge receives callbacks over an encrypted channel and forwards authenticated traffic through controlled routes to application services. A database stores invoice and event evidence, and an outbound queue or outbox supports notification retries. Secrets do not belong in diagram labels, logs, or public source repositories. The deployment model needs a companion threat model identifying who can invoke each endpoint and which service identities can read or alter financial records.
+
+**Availability** assumptions also belong here. A single logical database node on the diagram does not prove high availability; replication, recovery objectives and failover are separate design decisions. A sequence diagram that assumes synchronous response from the notification provider conflicts with a deployment model where notifications are emitted asynchronously; resolve the conflict explicitly. A shared multi-tenant SaaS database requires tenant-scoped authorization and a chosen isolation strategy; drawing tenant boxes alone does not enforce isolation.
+
+Deployment changes can invalidate earlier claims. Moving a reconciliation component behind an asynchronous queue changes message order and delivery guarantees. Therefore architecture review should rerun the state-machine and interface tests after significant deployment changes.
+
+## 6.14 Data Flow Diagrams (DFD)
+
+A **Data Flow Diagram** emphasizes how information moves between processes, stores and external entities. Traditional DFD notations include processes that transform input data into output data, data stores that persist data, named flows, and external entities. DFDs are **not** UML diagrams. They are particularly useful for privacy reviews and threat modeling because they expose the movement of sensitive data, including information that may be absent from a class diagram. DFD arrows represent information flow, not the order of control execution; a DFD should not be read as a literal execution trace.
+
+![Figure 6.11 — Level-1 financial data flows](mse_ch6_diagrams/fig_6_11.png)
+
+*Figure 6.11. DFD-style level-1 decomposition: receive status, verify and reconcile, persist evidence, produce receipt. Original teaching notation with named data stores.*
+
+A well-formed decomposition conserves the meaningful external inputs and outputs of its parent process. This is known informally as **balancing**: a child process decomposition must not invent externally visible data flows without explaining their source or omit an important parent-level flow. Process numbering does not imply sequence. When a student requests a receipt, a different DFD path retrieves an authorized receipt; that access must be modeled separately from the provider-to-ledger settlement path.
+
+For privacy engineering, label data categories and trust boundaries: identifiers, invoice amounts, provider references, signatures or authentication metadata, contact details, and audit records have different handling needs. Do not persist a full provider payload merely because it appears in an inbound message; assess necessity and retention. Do not send student identifiers into generic telemetry without documented controls. A DFD can support threat identification, but does not replace a threat model, data inventory, or organizational privacy assessment.
+
+| Table 6.5 — Flow | Producer | Consumer | Review focus |
+|---|---|---|---|
+| Callback envelope | Payment provider | Webhook process | Authenticity, replay, normalization |
+| Verified event | Verification step | Reconciliation step | Binding to known attempt and invoice |
+| Settlement decision | Reconciliation | Ledger store | Atomicity, idempotence, audit evidence |
+| Receipt reference | Ledger/receipt service | Authorized student | Object-level authorization, minimization |
+| Notification command | Outbox | Messaging component | Retry behavior, leakage prevention |
+
+Common DFD defects include **black holes** (a process receives data but produces no meaningful result), **miracles** (a process produces data without an identifiable input or rule), direct external-to-store access without an explicit process, and unclear data flow names such as “data.” A concise, balanced model is preferable to a dense diagram without identifiable privacy controls.
+
+## 6.15 Entity Relationship Diagrams (ERD)
+
+An **Entity Relationship Diagram** is an information model of entities, attributes and relationships. ERDs are often used to prepare relational schemas, although conceptual ER modeling and specific crow's-foot notation differ from UML class notation. In a relational design, primary keys identify rows, foreign keys express references, `UNIQUE` constraints express cardinality or business identities, and `CHECK` constraints enforce local validity. Relationships may be optional or mandatory; diagram symbols should define how optionality and “many” are represented.
+
+![Figure 6.12 — Relational design and key constraints](mse_ch6_diagrams/fig_6_12.png)
+
+*Figure 6.12. ERD-style logical schema using named entities and key relationships. The illustration is not a substitute for executable database constraints.*
+
+Consider tables `STUDENT(student_id PK)`, `INVOICE(invoice_id PK, student_id FK, amount_cents, status)`, `PAYMENT_ATTEMPT(attempt_id PK, invoice_id FK, provider_reference UNIQUE)`, `PROVIDER_EVENT(provider_event_id PK, attempt_id FK, payload_digest, verified_at)` and `RECEIPT(receipt_id PK, invoice_id FK UNIQUE, settlement_reference UNIQUE)`. The unique invoice reference on `RECEIPT` implements at-most-one receipt for a simplified one-settlement design. If the real institution allows voided and reissued receipts, this rule must be revised using an explicit lifecycle model instead of silently discarded.
+
+**Referential integrity is necessary but not sufficient.** Foreign keys can prevent a receipt from pointing to an unknown invoice; they cannot guarantee that the invoice was settled when the receipt was created. A transaction, trigger, domain service, or other controlled mechanism must protect that cross-table property. The database may also need a ledger-entry uniqueness rule to prevent the same provider outcome from being posted twice. No diagram can replace concurrency tests under the actual isolation level.
+
+Relational normalization asks whether attributes depend on appropriate keys and whether update anomalies can occur. Storing a student's current email on every payment attempt duplicates a mutable attribute and may create inconsistent snapshots. Yet historical address information may sometimes be deliberately denormalized for legitimate record-keeping. The design should distinguish operational current-state data from immutable historical evidence and record the retention policy. Later Chapter 19 will expand relational algebra, normalization and transactional implementation.
+
+**Illustrative SQL (not run against a production DBMS):**
+
+```sql
+CREATE TABLE ProviderEvent (
+    provider_event_id VARCHAR(100) PRIMARY KEY,
+    attempt_id VARCHAR(60) NOT NULL,
+    verified_at TIMESTAMP NOT NULL,
+    payload_digest VARCHAR(128) NOT NULL,
+    FOREIGN KEY (attempt_id) REFERENCES PaymentAttempt(attempt_id)
+);
+
+CREATE TABLE Receipt (
+    receipt_id VARCHAR(60) PRIMARY KEY,
+    invoice_id VARCHAR(60) NOT NULL UNIQUE,
+    settlement_reference VARCHAR(100) NOT NULL UNIQUE,
+    FOREIGN KEY (invoice_id) REFERENCES Invoice(invoice_id)
+);
+```
+
+The statement is intentionally SQL-implementation-neutral and omits migration, isolation, grants, retention and recovery concerns. Production code needs a specific database dialect, secure identity handling, event provenance and transaction design. In particular, adding a row to `ProviderEvent` does not by itself establish that settlement and receipt changes are committed atomically.
+
+## 6.16 Formal specification techniques
+
+A **formal specification** gives properties or behavior a mathematically defined interpretation. It may use predicates, set theory, algebraic specifications, state transitions, temporal logic, pre/postconditions, or model-checking languages. Its purpose is to eliminate selected ambiguities and support rigorous analysis—not to demonstrate absolute correctness of a whole socio-technical system. Mathematical precision should follow a clearly agreed domain policy. We will build a deliberately small finite model of the UPS invoice lifecycle, then state what it can and cannot establish.
+
+### Sets, states and transition relation
+
+Let the set of invoice states be
+
+\[
+S = \{\text{ASSESSED},\text{PENDING},\text{SETTLED},\text{REVIEW},\text{CANCELLED}\}.
+\]
+
+Let `Events` be a finite set of provider event IDs used in a bounded test. A system state is a tuple
+
+\[
+x=(s,P,k),\qquad s\in S,\; P\subseteq\text{Events},\; k\in\{0,1\}.
+\tag{6.1}
+\]
+
+Here *s* is invoice lifecycle status, *P* is the set of already processed event identifiers, and *k* counts whether the one permitted settlement effect has occurred. The restriction `k ∈ {0,1}` is a **state-space representation choice**; the transition relation must still preserve its intended business meaning. The initial state is `(ASSESSED, ∅, 0)`. Define `start` to change `ASSESSED` to `PENDING` with no change to *P* or *k*. Define `success(e)` to apply only when the event is verified, correctly matched, not already in *P*, and the invoice is `PENDING`. It then adds *e* to *P*, sets `SETTLED` and sets *k* to one. If the same event arrives again, the business state is unchanged. Unsupported events follow a specified reject or review path; the model must not invent a success transition.
+
+A transition relation `T ⊆ X × Action × X` defines legal labeled steps between states in the state space *X*. The reachable states are the least set containing the initial state and closed under transitions from *T*. The **safety invariant** is:
+
+\[
+\forall x\in\mathrm{Reach}(x_0,T):\quad
+(s=\text{SETTLED}) \Rightarrow (k=1),
+\quad k\leq 1.
+\tag{6.2}
+\]
+
+This asserts that no reachable settled state lacks a recorded settlement effect and no reachable state has more than one. It does not automatically prove that the effect corresponds to real funds, which depends on the provider contract and reconciliation assumptions. Another property is **deduplication idempotence**: reprocessing an already recorded provider event produces no new business effect. We can write `apply(apply(x,e),e) = apply(x,e)` for the modeled duplicate case. Notice how a simple equation can become a test oracle.
+
+### Preconditions, postconditions and frame conditions
+
+A Hoare-style contract is written `{P} C {Q}`, meaning that if precondition *P* holds and command *C* terminates, postcondition *Q* holds. For an authorized `settle(invoice,event)` operation, *P* includes a verified event, known attempt, matching currency and amount, invoice `PENDING`, and no prior matching event ID. *Q* includes invoice `SETTLED`, one new settlement effect, and durable event evidence. A **frame condition** adds that unrelated invoices and receipt records remain unchanged. Without frame conditions, a specification might allow an operation to satisfy its postcondition while corrupting another student's balance.
+
+In OCL-style notation one might express a simplified invariant as `context Invoice inv: self.status = Status::SETTLED implies self.settlementCount = 1`, but the actual OCL statement requires a well-defined UML model and types. OCL's role is to define constraints, not to specify the side effects of network or database operations (OMG, 2014). The example is conceptual until checked against an OCL-capable tool.
+
+### Safety, liveness and fairness
+
+A **safety property** says that something bad never happens, e.g., no unauthorized receipt disclosure. A **liveness property** says that something good eventually happens under stated conditions, e.g., every verified, matched, accepted pending payment eventually settles or receives an explicit investigation outcome. In linear temporal logic, `G ¬Bad` means “globally, never bad,” and `G(Request → F Response)` means “whenever a request occurs, a response eventually follows.” The latter is not generally valid without fairness and operational assumptions: a crashed service or permanently unavailable database can prevent progress. Never claim liveness solely because the design diagram has an arrow to `SETTLED`.
+
+### Concurrency and abstraction limits
+
+The finite model intentionally abstracts authentication, money movement, database isolation, retries, multiple invoices, and crash recovery. Its value lies in making assumptions inspectable. To analyze concurrent handlers, extend the model to interleavings of “read prior events,” “check invoice state,” and “commit settlement,” then compare a non-atomic implementation with one atomic action. A checker may find a counterexample where two handlers each see a pending invoice and both increment a settlement count. Fixing the model alone does not fix software: the implementation needs a documented atomicity mechanism and database tests.
+
+| Table 6.6 — Formal technique | What it is especially good for | Principal limitation |
+|---|---|---|
+| Predicate/invariant | Rules that must hold in every valid state | Does not explain how state is reached |
+| Pre/postcondition | Operation-level behavioral contract | Relies on stated termination and side-effect assumptions |
+| State-transition system | Reachability and forbidden workflows | State explosion as detail increases |
+| Temporal logic | Safety/liveness over event histories | Fairness and environmental assumptions are crucial |
+| Bounded model checking | Counterexamples within a finite scope | Absence of a bounded counterexample is not global proof |
+| Refinement/equivalence | Relationship between abstract and concrete behavior | Requires a precise abstraction relation |
+
+## 6.17 Model-based development
+
+**Model-based development** uses models as active engineering inputs: models can guide code, derive tests, generate configurations, or constrain implementation. **Model-driven development** may emphasize automated transformation from higher-level models to platform-specific artifacts. These practices can improve consistency when the modeling language, transformations and governance are reliable. They can also produce fragile systems if generated code is treated as correct by construction or models are updated after the code changes without synchronization.
+
+A useful pipeline is **requirement → model element → constraint → generated or hand-written test → implementation evidence**. For example, requirement `UPS-SEC-04` states that a student may read only a receipt associated with an invoice the student owns. The use case records the authorization decision, the class model identifies ownership, the sequence model locates the check, and a negative API test asserts that another student receives no receipt body. These links are explicit review artifacts. A generation tool could create a test skeleton from the model, but a human must supply meaningful identity and adversarial cases.
+
+![Figure 6.13 — Model-based assurance chain](mse_ch6_diagrams/fig_6_13.png)
+
+*Figure 6.13. Traceability chain from requirement to viewpoint, invariant, implementation and executable evidence. Model generation must not erase approval or test accountability.*
+
+Transformations create **semantic gaps**. A class diagram with multiplicity `0..1` for Receipt may be converted into a nullable foreign key, but a two-step ORM implementation could still violate the no-duplicate business effect under concurrency. A sequence diagram may generate API method stubs without implementing timeouts, authorization or retries. Every automated transformation therefore needs tool-version control, tests, source artifacts, reviewable generated changes, and an escalation policy when design and code disagree.
+
+For an educational laboratory, students can generate a state-transition test table from a small model rather than generating a production service. This is an approachable entry point to model-based engineering. Advanced students can explore model-to-text transformation, OCL evaluation, statechart code generation, and bounded model checkers. Such tools complement ordinary unit, integration, security and operational testing; they do not replace them.
+
+## 6.18 Model validation and consistency
+
+A model may be **syntactically valid** while being **semantically wrong** for its domain. Validation asks whether the representation expresses the intended requirements and stakeholder needs; verification asks whether it follows the modeling rules or satisfies specified properties. Cross-model consistency asks whether separate views can describe the same possible system without contradiction. A system can pass syntax checks yet omit a finance adjustment policy; an internally valid sequence diagram can still contradict a data model that prohibits the row it writes.
+
+We distinguish four practical checks. **Internal consistency** asks whether notation and local constraints agree (for example, an association multiplicity matches the object snapshot). **Cross-view consistency** compares a payment success in the sequence diagram to the corresponding state transition and receipt cardinality. **Requirement traceability** maps model claims back to approved requirements and forward to test evidence. **Scenario validation** checks models against actual stakeholders, adverse cases and operational conditions. A model change is incomplete until its affected views and tests have been reviewed.
+
+| Table 6.7 — Consistency rule | Views compared | Example failure | Review evidence |
+|---|---|---|---|
+| Receipt only after settlement | State, sequence, ERD | Receipt inserted before verified success | Negative test and transaction design |
+| At-most-one settlement effect | State, class, DB, sequence | Duplicate callback double-posts | Unique event ID + atomicity test |
+| Student owns receipt target | Use case, class, API, DFD | Cross-student identifier lookup | Object-level authorization test |
+| Callback is untrusted input | Context, DFD, deployment | Handler updates DB before verifying signature | Threat model + invalid-signature test |
+| Recovery preserves evidence | Activity, deployment, ERD | Crash between commit and notification loses action | Outbox/recovery test |
+| Trace link points to current model | Requirements, diagrams, tests | Requirement ID retired without impact update | Versioned traceability audit |
+
+A compact **consistency matrix** connects artifacts to obligations. Let a requirement set be `R`, a model-element set be `M`, and a test set be `E`. Define trace edges `R→M` and `M→E` with approved relation types. A requirement is evidence-covered only when an appropriate path exists and its test is current and relevant. A raw percentage of linked requirements may be deceptive: one generic test linked to every requirement gives 100% link coverage but almost no assurance. Measure coverage quality by review of the actual behavior and by evidence from failure cases.
+
+Suppose 16 critical requirements have at least one model trace, but only 13 have relevant accepted test evidence. Then the basic **evidence coverage** is
+
+\[
+C_E = \frac{13}{16}\times100\% = 81.25\% .\tag{6.3}
+\]
+
+This is a teaching metric, not a certified quality score: it does not weight risk, proof strength or test freshness. The appropriate release decision is based on specific uncovered critical controls, not only the percentage. If all three missing items concern unauthorized receipt disclosure, a numerical average would badly obscure release risk.
+
+**Chapter synthesis.** The progression from context to use case to structures, interactions, activities, states, components, deployment, data flows and ERDs demonstrates that no one model contains the whole design. Formal assertions add precision where ambiguity is most costly. Model validation then reconnects all representations to stakeholder requirements and observed behavior. The success criterion is not the number of diagrams: it is the number of important decisions and failure modes that have become explicit, reviewable, and testable.
+
+## Worked implementation example: bounded transition checking
+
+This laboratory turns the §6.16 model into executable, finite-state evidence. It is **not** a production payment processor: authentication, provider signatures, databases, distributed commit, reconciliation amounts, and tenant isolation are intentionally out of scope. The example is valuable because it distinguishes the **model checker** (which explores all states in a finite abstraction) from one unit test (which observes a selected scenario). The program uses the Python standard library only and runs under Python 3.10 or later.
+
+```python
+from dataclasses import dataclass
+from collections import deque
+from typing import FrozenSet
+
+STATES = {"ASSESSED", "PENDING", "SETTLED", "REVIEW", "CANCELLED"}
+EVENTS = ("e1", "e2")  # bounded, fictional provider event IDs
+
+@dataclass(frozen=True)
+class InvoiceState:
+    status: str
+    processed: FrozenSet[str] = frozenset()
+    effects: int = 0
+
+
+def transition(state: InvoiceState, action: str) -> InvoiceState:
+    if action == "start" and state.status == "ASSESSED":
+        return InvoiceState("PENDING", state.processed, state.effects)
+    if action == "cancel" and state.status == "ASSESSED":
+        return InvoiceState("CANCELLED", state.processed, state.effects)
+    if action == "investigate" and state.status == "PENDING":
+        return InvoiceState("REVIEW", state.processed, state.effects)
+    if action.startswith("success:"):
+        event = action.split(":", 1)[1]
+        if event in EVENTS and event not in state.processed \
+                and state.status == "PENDING":
+            return InvoiceState("SETTLED", state.processed | {event}, 1)
+    return state  # rejected or duplicate action: no business effect
+
+
+def invariant(state: InvoiceState) -> bool:
+    return (state.status in STATES and
+            state.effects in {0, 1} and
+            (state.status == "SETTLED") == (state.effects == 1))
+
+
+def reachable_states():
+    actions = ("start", "cancel", "investigate", "success:e1", "success:e2")
+    origin = InvoiceState("ASSESSED")
+    seen = {origin}
+    frontier = deque([origin])
+    while frontier:
+        state = frontier.popleft()
+        assert invariant(state), f"Counterexample state: {state}"
+        for action in actions:
+            next_state = transition(state, action)
+            if next_state not in seen:
+                seen.add(next_state)
+                frontier.append(next_state)
+    return seen
+
+
+if __name__ == "__main__":
+    states = reachable_states()
+    assert all(invariant(s) for s in states)
+    print(f"Reachable abstract states: {len(states)}")
+```
+
+The implementation defines a pure transition function: no global variables are updated and every state is immutable. Enumerating a bounded state space checks the stated invariant for every reachable state under the modeled actions, rather than for a few handwritten scenarios. The returned count depends on the modeled transitions; it is not a claim about a real payment provider. A larger specification must represent multiple invoices, concurrency interleavings and persistence failures before its results can justify stronger assurance.
+
+The crucial **frame condition** in this example is implicit: one call changes only the modeled state tuple, so no unrelated invoice is touched. A production implementation must enforce its own analogous isolation. Likewise, `success:e1` is assumed to mean an already verified event; real code must perform verification before invoking the domain transition. Treating an untrusted network string as verified would invalidate the model’s proof assumptions.
+
+## Integrated hypothetical case study — semester payment surge
+
+**Situation.** The fictional university expects 12,000 students to pay fees across a three-day deadline. Its provider retries successful callbacks during peak traffic. Finance requires a daily reconciliation report, security requires receipt object-level authorization, and the help desk wants fewer ambiguous pending statuses. A developer offers a single “complete payment” function that accepts an invoice ID and a provider success flag from the browser.
+
+**Analysis.** The context model immediately identifies that browser input cannot be authoritative provider evidence. A use-case review exposes the need for an authorized receipt retrieval path. The class model permits multiple attempts but not arbitrary settlements; the object snapshot shows how a failed attempt can precede a successful retry. The sequence model introduces an authenticated callback, deduplication guard, and atomic commit. The state diagram exposes a missing branch when success arrives for an invoice already in review. The DFD identifies where provider and student identifiers travel, while the deployment diagram reveals that notification delivery is asynchronous. The ERD proposes a unique provider event ID and an invoice-linked receipt. The finite transition checker verifies a limited settlement invariant under explicitly modeled events.
+
+**Design decision.** The team separates `verify provider event` from `apply reconciliation decision`, records provider event identifiers durably, and prevents notification retries from changing financial settlement. It includes an exception queue for conflicting late events and documents which role may resolve them. This is an instructional architecture, not a claim that every provider supports the same signature or status protocol.
+
+**Evaluation plan.** Students should construct a set of executable adverse scenarios: duplicate event, late success after cancellation, mismatched amount, unknown invoice reference, invalid signature, concurrent verified events, service crash after commit but before notification, unauthorized receipt lookup, and finance adjustment without required approval. Map each to requirement, model assumption, automated test and owner. For each failed test, ask whether the defect is in the implementation, model, requirement, or environmental assumption. That diagnosis is more educational than merely increasing the number of diagram pages.
+
+## Laboratory 6A — From requirements to consistent visual models
+
+**Objective and prerequisite.** Create a reviewable multi-view model for an invoice-payment workflow, using the requirements-traceability vocabulary from Chapter 5. Work in teams of two or three. Use an editable diagram tool, Graphviz DOT, or another reproducible modeling format. Use fictional data only; no real student, bank or payment identifiers.
+
+**Procedure.** First, write a one-page model inventory listing stakeholder questions and assumptions. Produce a context diagram showing student portal, UPS, registrar, payment provider, and finance reviewer. Next, define three goal-oriented use cases with explicit preconditions and negative paths. Create a class diagram with multiplicities and an object diagram for “failed attempt followed by successful retry.” Draw a sequence diagram showing verified callback, deduplication and transaction commit, then an activity diagram distinguishing duplicate, invalid, unmatched and accepted events. Draw the invoice state machine and an event-state matrix. Finally, create a DFD, ERD and deployment view that can plausibly support the same scenario.
+
+**Evidence.** Submit editable diagram sources, a rendered PDF/image for each model, an assumptions register, and a six-row traceability matrix. In a five-minute review, demonstrate how a requirement travels through at least two diagrams to a proposed negative test. A diagram without a clear stakeholder question or with untraceable arrows does not satisfy the task.
+
+**Micro-challenge A.** The object diagram has two attempts linked to one invoice; the ERD mistakenly declares `INVOICE` to `PAYMENT_ATTEMPT` as one-to-one. Identify the conflict, propose a corrected cardinality, and explain what additional invariant is needed to prevent double settlement.
+
+**Micro-challenge B.** The sequence diagram inserts a receipt before checking callback authenticity. Explain which models reveal this failure, which requirement it violates, and how to correct the transaction boundary.
+
+**Suggested rubric (20 points).** Boundary/interfaces 3; accurate UML-style elements and multiplicities 5; DFD/ERD semantics 4; adverse scenarios and transitions 4; cross-view traceability 3; clarity/source reproducibility 1. Reviewers should reduce marks for high-risk inconsistencies even when the diagrams look polished.
+
+## Laboratory 6B — Bounded verification and mutation testing
+
+**Objective.** Use the accompanying `chapter06_state_checker.py` and `test_chapter06_state_checker.py` files to explore reachable states and test safety assumptions. No third-party runtime packages are necessary. Run `python -m unittest -v test_chapter06_state_checker.py` in the supplied code folder.
+
+**Procedure.** Start with the approved transition relation. Confirm that a duplicate `success:e1` has no additional settlement effect and that a success event after cancellation cannot settle the invoice. Run the breadth-first exploration; record reachable states and explain what each state means. Next, deliberately create a *separate experimental mutant* that allows a second success event to increase the settlement effect count. Demonstrate a failing invariant test and provide the shortest counterexample sequence. Restore the correct transition function. Finally, propose one new event class such as `refund_requested`, `review_approved`, or `provider_timeout`; do **not** implement it until the required domain rule has been stated and reviewed.
+
+**Interpretation.** The bounded exploration cannot establish liveness when the environment may never deliver a successful event. It also cannot validate authorization because identities are not modeled. The laboratory report must list every excluded assumption, including atomicity, actual provider authenticity, multiple invoices and crash recovery. Students should understand that model checking proves properties of the model, conditional on those assumptions.
+
+**Suggested rubric (20 points).** Correct base execution 4; duplicate and cancelled-state tests 4; deliberate mutant and counterexample 5; model limitation analysis 5; reproducible report and code review 2.
+
+## Research, design and independent learning assignments
+
+**R6.1 — Diagram formalism comparison.** Select one modeling language from UML, SysML or BPMN and investigate its governing specification and fitness for a chosen kind of problem. Distinguish normative specification from vendor marketing. Explain why using the wrong viewpoint can introduce engineering risk.
+
+**R6.2 — Bounded versus unbounded assurance.** Read a peer-reviewed introduction to model checking and compare exhaustive finite-state exploration, bounded model checking, theorem proving and testing. Use one deliberately small original example and give an explicit abstraction boundary. Do not claim that a tool run establishes safety of an unmodeled deployment.
+
+**D6.1 — Architecture trade-off.** Compare a modular monolith with a distributed component deployment for the teaching UPS. Keep the same domain state machine and logical ERD. Identify what changes in message guarantees, failure handling, observability and transaction assumptions. Document a reasoned decision rather than a preferred fashionable architecture.
+
+## Chapter summary
+
+System modeling is a disciplined choice of abstractions. Context views clarify responsibility and trust; use cases clarify stakeholder goals; structural and object models clarify concepts and snapshots; sequence and activity diagrams clarify interactions and workflow; state machines clarify legal transitions. Component and deployment views show software responsibility and execution boundaries. DFDs reveal information movement and ERDs reveal persistent relationships, using different notations and review criteria. Formal specifications define exact properties and provide counterexamples within modeled assumptions. Model-based development links those representations to implementation and tests. Finally, cross-view consistency review asks whether all representations tell a compatible story and whether that story serves the right requirements.
+
+## Review and assessment questions
+
+**Multiple-choice questions (one best answer).**
+
+**Q6.1.** Which model is most appropriate for identifying the external owner of settlement events? (A) Object diagram (B) Context model (C) Package diagram (D) Source-code listing.
+
+**Q6.2.** Which claim is false? (A) A use-case diagram expresses goals (B) A class diagram shows multiplicity (C) A DFD is a UML behavioral diagram (D) A sequence diagram represents interactions.
+
+**Q6.3.** A model states that an invoice may have many attempts. Which additional artifact addresses legal payment-status transitions? (A) Color palette (B) State machine (C) Typeface guide (D) Namespace list.
+
+**Q6.4.** Which practice best prevents two callbacks from posting the same settlement? (A) Hide the retry button (B) Atomic deduplication and transition constraints (C) Draw only one success arrow (D) Increase polling frequency.
+
+**Q6.5.** A bounded checker explores all modeled states and finds no failure. The justified conclusion is: (A) production safe in all conditions (B) no bug in any code (C) the checked invariant holds for the bounded model and assumptions (D) payment provider is trustworthy.
+
+**Short-answer and conceptual questions.**
+
+**Q6.6.** Explain “model purpose” and give three examples of questions best answered by different viewpoints.
+
+**Q6.7.** Distinguish a domain class from a design class, giving a concrete UPS example.
+
+**Q6.8.** Explain why an object diagram cannot prove a global invariant over all execution histories.
+
+**Q6.9.** Contrast a DFD data flow with a sequence diagram message, including how each conveys time.
+
+**Q6.10.** State the difference between safety and liveness; give one assumption required for a useful payment liveness claim.
+
+**Analytical and numerical questions.**
+
+**Q6.11.** Four high-risk requirements have trace coverage but only three have current relevant test evidence. Calculate simple evidence coverage and explain what the metric omits.
+
+**Q6.12.** A test model has three independent Boolean flags and four invoice states. Compute its theoretical Cartesian state-space size before considering reachability, and describe one source of state explosion.
+
+**Q6.13.** A finance process can receive `success`, `failure`, or `duplicate` in each of `PENDING`, `REVIEW`, and `SETTLED`. How many event-state pairs require an explicit decision in a complete table? Why do some cells not lead to state changes?
+
+**Q6.14.** Find two contradictions between an ERD allowing only one PaymentAttempt per Invoice and a use case permitting unlimited payment retries.
+
+**Q6.15.** Write a guard and frame condition for an operation that issues a receipt after an authorized settlement, without changing unrelated invoices.
+
+**Programming and design questions.**
+
+**Q6.16.** Extend the example checker with an explicit invalid provider event that must never settle a pending invoice; add a failing mutant test.
+
+**Q6.17.** Draft a minimal SQL schema constraint plan implementing provider event ID uniqueness and simplified receipt cardinality. Explain its concurrency limitations.
+
+**Q6.18.** Design a class and sequence diagram that separate provider authentication from settlement authorization. Include two negative scenarios.
+
+**Q6.19.** Draw an activity diagram for late callback review, identifying human authorization points and unresolved policy conditions.
+
+**Q6.20.** Create a traceability mapping from requirement `UPS-SEC-04` to a use case, class ownership rule, API test and deployment control.
+
+**Case-based and critical-thinking questions.**
+
+**Q6.21.** A provider resends an authentic event after the application crashes between commit and notification. Evaluate which diagrams and tests should explain the recovery behavior.
+
+**Q6.22.** A team generates service code from a class diagram but the system still leaks receipts across students. Explain the semantic gap and propose verification evidence.
+
+**Q6.23.** A state machine rejects success after cancellation, but operations staff say the provider may already have captured funds. Explain why the design needs exception handling rather than a simple drop.
+
+**Q6.24.** A process diagram has every step and stakeholder role but no defined response to a database outage. Explain whether the diagram is a valid assurance artifact and what to add.
+
+**Q6.25.** Evaluate whether requiring all teams to create every UML diagram improves engineering quality. Propose a risk-based modeling policy that still supports auditability.
+
+## Instructor answer guidance and representative solutions
+
+**A6.1–A6.5.** Q6.1 B; Q6.2 C, because DFD is a separate notation; Q6.3 B; Q6.4 B, provided the atomicity and uniqueness actually hold; Q6.5 C, since model verification is conditional on scope and assumptions.
+
+**A6.6.** The purpose states the reviewer question and modeling scope. Context explains ownership; ERD explains persistent relationships; a state machine explains permitted transitions. Any three justified distinct viewpoints earn credit.
+
+**A6.7.** `Invoice` is a domain concept independent of technology. `InvoiceRepository`, `WebhookController`, or a persistence adapter expresses design and platform responsibility. An implementation can use different physical structures while respecting the same domain rules.
+
+**A6.8.** The snapshot establishes one possible arrangement at one time. It does not enumerate events, alternative inputs, or reachable future states. A global invariant needs a justified transition model or other proof/assurance evidence.
+
+**A6.9.** DFD flow represents named information transfer, with no intrinsic execution ordering. A sequence diagram orders messages in an interaction scenario and distinguishes participants and communication structure; it remains scenario-specific.
+
+**A6.10.** Safety excludes forbidden states; liveness ensures progress or eventual outcome under specified assumptions. Provider delivery, fair scheduling, durable storage and bounded downtime are possible required assumptions depending on the claim.
+
+**A6.11.** `3/4 × 100 = 75%`. This ignores risk weighting, test adequacy, provenance, freshness and the possible concentration of all missing evidence in a severe control.
+
+**A6.12.** `2³ × 4 = 32` theoretical combinations. Reachability may exclude many; concurrency interleavings and event histories dramatically increase the possible state space.
+
+**A6.13.** `3 events × 3 states = 9` event-state combinations. A rejected or duplicate event may leave business state unchanged; its audit handling still requires a defined policy.
+
+**A6.14.** A retry cannot be represented as a separate attempt, and a failed attempt cannot coexist with a later successful attempt for the same invoice. Correct the multiplicity to one-to-many while protecting settlement uniqueness separately.
+
+**A6.15.** Preconditions include verified settlement, authorized invoice reference, no conflicting receipt, and a permitted invoice status. Postconditions include one authorized receipt linked to the settled invoice. Frame: all invoices other than the target and unrelated ledger entries remain unchanged.
+
+**A6.16.** A valid solution adds a rejected-event branch that returns unchanged business state, plus a mutant that wrongly changes status to `SETTLED`. An invariant or negative test must fail for the mutant; no real provider inputs are needed.
+
+**A6.17.** `provider_event_id` unique/primary key, `receipt.invoice_id` unique/foreign key, and a durable settlement identity are important. Constraints do not replace transactional guard checks, retries and tests at the database's actual isolation level.
+
+**A6.18.** Expect an external trust boundary, verification operation before reconciliation, explicit invalid signature and mismatched attempt/amount branches, and no receipt issuance on either rejected path.
+
+**A6.19.** Correct design distinguishes verified late success from an unverifiable message, routes conflicting state to human-controlled review and records who resolves the exception. A human override needs stated authority and audit obligations.
+
+**A6.20.** Link `UPS-SEC-04` to receipt retrieval goal, invoice-student association, server-side ownership check, unauthorized-ID negative test, and least-privileged service identity. The trace needs versioned evidence, not just similarly named nodes.
+
+**A6.21.** The sequence model must distinguish committed settlement from notification scheduling; deployment and component views must show durable outbox/retry behavior; state machine remains settled; recovery tests verify no second settlement and eventual safe notification under assumed availability.
+
+**A6.22.** A class model describes relations but cannot automatically enforce authenticated identity or object-level authorization at an API. Add threat analysis, server-side authorization tests, realistic roles, and negative cross-user scenarios.
+
+**A6.23.** The local system cannot reverse external reality by rejecting a message. Quarantine, reconciliation, finance-approved corrective actions, and evidence preservation are required; the financial policy determines the proper resolution.
+
+**A6.24.** It may be a useful nominal workflow model but is not adequate assurance for availability/recovery. Add outage branches, retry behavior, transaction recovery, observable failure evidence and tests.
+
+**A6.25.** Diagram count is a poor quality proxy. Choose models according to decision risk, uncertainty, audience and maintenance cost; require clear scope, typed links, review ownership and explicit negative scenarios for high-risk functions.
+
+---
