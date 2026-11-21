@@ -5850,3 +5850,244 @@ Automatic feedback is a suggestion, not an approval. Review the feedback entries
 
 ---
 
+
+# Chapter 24: Vector Search and AI Features Post-Migration — The Newest Capability and the Least Operational Experience
+
+**Book Title:** The SQL Server Migration Countdown — Updated Edition  
+**Author:** Ahsan Kabir  
+**Edition:** 2026–2027 Professional Reference  
+**Date:** November 2026  
+**Word Count:** ~4,900 (body)
+
+---
+
+I want to start this chapter with a warning that I give every client who asks about vector search. It is a warning that comes from experience, not from the marketing slides.
+
+The warning is this: **vector search is the feature that gets the most attention and the least production experience.** SQL Server 2025 introduced native vector capabilities. Azure SQL Database made DiskANN indexes and `VECTOR_SEARCH` generally available in September 2026 . The demos are impressive. The documentation is thorough. But the number of organizations actually running vector workloads in production on SQL Server is still small. The operational playbooks are still being written.
+
+That does not mean you should ignore vector search. It means you should approach it with the same discipline you applied to the migration itself. Test thoroughly. Validate the performance. Understand the limitations. And do not let the AI hype distract you from the core migration drivers.
+
+This chapter is about the vector features as they exist in late 2026. What they do. How to validate them after migration. And the operational realities that the demos do not show.
+
+---
+
+## 24.1 What SQL Server 2025 Actually Delivers for Vector Workloads
+
+Let me separate the capability from the hype.
+
+SQL Server 2025 includes a native `VECTOR` data type. You can store embeddings as a column in a table, just like any other data type. The `VECTOR_DISTANCE` function calculates the distance between two vectors using a specified metric (cosine, Euclidean, dot product). The `VECTOR_SEARCH` function performs approximate nearest neighbor (ANN) search using a DiskANN index .
+
+**The critical distinction between exact and approximate search:**
+
+`VECTOR_DISTANCE` with an `ORDER BY` clause performs exact k-NN search. It calculates the distance for every row in the table and returns the top N. This is accurate but slow for large datasets. It is a full table scan.
+
+`VECTOR_SEARCH` with a DiskANN index performs approximate search. It uses the index to find the nearest neighbors without scanning every row. This is fast but approximate—it may not return the absolute closest matches, but it returns matches that are close enough for most use cases .
+
+**The syntax that catches people:** For the latest vector index version, the approximate search must use `SELECT TOP (N) WITH APPROXIMATE`. The older syntax with `TOP_N` parameter in the `VECTOR_SEARCH` function is deprecated and will return an error on the latest index version . If you are following an older tutorial or a blog post from early 2026, the syntax may be wrong. Check the current documentation.
+
+**The platform difference that matters:** On Azure SQL Database, vector indexes and `VECTOR_SEARCH` are generally available as of September 2026 . On Azure SQL Managed Instance, the feature availability depends on the update policy. The SQL Server 2025 update policy includes vector indexes and `VECTOR_SEARCH` in preview. The Always-up-to-date policy includes them as generally available . If you are on Managed Instance and you need GA vector search, you need the Always-up-to-date policy. But that policy removes your ability to restore to SQL Server 2025 or use the link feature for bidirectional failover. The tradeoff is real.
+
+---
+
+## 24.2 The Migration Strategy for Existing Embeddings
+
+If you already have embeddings stored somewhere else—a dedicated vector database, a file-based store, or an application database—moving them to SQL Server 2025 is a data migration within your migration. It has its own considerations.
+
+**Where are your embeddings today?** The answer determines the migration path. If they are in Pinecone, Weaviate, Qdrant, or another vector database, you need to export them and import them into SQL Server. If they are in a JSON column in your existing SQL Server database, you need to convert them to the native `VECTOR` type.
+
+**The export format matters.** Most vector databases export embeddings as JSON arrays or binary blobs. SQL Server's `VECTOR` type expects a specific format. You will need to transform the data during the import. The `VECTOR` type can be constructed from a JSON array or a binary representation. Test the transformation on a small sample before you attempt the full dataset.
+
+**The index rebuild is not automatic.** Creating the `VECTOR` column and inserting the data does not create the DiskANN index. You need to `CREATE VECTOR INDEX` explicitly. The index creation requires a minimum of 100 rows of data . It also requires the `PREVIEW_FEATURES` database-scoped configuration to be enabled on SQL Server 2025 (this requirement does not apply to Azure SQL Database or Fabric SQL) .
+
+**The performance validation is essential.** The whole point of moving embeddings into SQL Server is to avoid maintaining a separate vector database and to combine vector search with relational filters. But that benefit only materializes if the performance is acceptable. Test your typical query patterns—vector search with WHERE clauses, joins to relational tables, pagination—against a representative dataset before you commit to the migration.
+
+---
+
+## 24.3 The Iterative Filtering Improvement (and Why It Matters)
+
+One of the most important improvements in the latest vector index version is iterative filtering. I need to explain this because it changes how you write queries and what performance you can expect.
+
+**The old behavior (post-filtering):** In earlier vector index versions, the search first found the top N nearest neighbors by vector distance, then applied the relational predicates. If the top N neighbors did not match the predicate, the result could be empty or contain fewer rows than expected . This was a significant problem for real-world queries where you want "similar items that are also in stock" or "similar documents that are also from this department."
+
+**The new behavior (iterative filtering):** In the latest index version, the relational predicates are applied during the vector search. The engine continues searching until it finds enough qualifying rows or exhausts the search space . This means you get the expected number of results when qualifying data exists, without manually over-sampling or rewriting the query.
+
+**Why this matters for your application:** If you are building a RAG (Retrieval-Augmented Generation) pipeline or a semantic search feature, the ability to combine vector similarity with relational filters is essential. The old post-filtering behavior made this unreliable. The new iterative filtering behavior makes it reliable. But it only works if you are on the latest vector index version.
+
+**The migration action:** If you created vector indexes on an earlier version of SQL Server 2025 or Azure SQL, check the index version. If it is an earlier version, migrate to the latest version. The documentation provides guidance on migrating from earlier vector index versions . This is not optional if you rely on filtered vector search.
+
+---
+
+## 24.4 The AI_GENERATE_EMBEDDINGS Function: What It Actually Requires
+
+The `AI_GENERATE_EMBEDDINGS` function is the T-SQL interface for generating embeddings from text. It calls an external AI model to convert text into a vector. This is convenient for demos. It has operational requirements for production.
+
+**You need an external model endpoint.** The function does not generate embeddings locally. It calls an external inference endpoint. In Azure SQL, this is typically Azure OpenAI. On SQL Server 2025, you can define an external model using `CREATE EXTERNAL MODEL` . The model must be accessible from the SQL Server instance.
+
+**The network and security requirements are real.** The SQL Server instance must be able to reach the model endpoint. This means network connectivity, authentication credentials, and firewall rules. If your SQL Server is in a restricted network segment (which it should be), you need to plan for this connectivity.
+
+**The cost model is per-call.** Every call to `AI_GENERATE_EMBEDDINGS` incurs a cost from the model provider. If you are generating embeddings for a large dataset, the cost can be significant. Calculate the cost before you run a bulk embedding generation. For a one-time migration of existing embeddings, you are importing, not generating, so this cost does not apply. For ongoing operations where you generate embeddings for new content, it does.
+
+**The model version matters.** Embeddings generated by different models are not compatible. If you change the model, you need to regenerate all embeddings. This is the same problem you have with any embedding store. The difference is that in SQL Server, the embeddings are in the same database as your relational data, so the regeneration is a bulk update rather than an export/import cycle.
+
+---
+
+## 24.5 The Operational Validation: What to Check After Migration
+
+If you migrated vector workloads to SQL Server 2025 or Azure SQL, you need to validate that the features are working as expected. The validation is not just "does the query return results." It is "does the query return the right results, with acceptable performance, using the expected execution plan."
+
+**Validation 1: Index existence and version.**
+
+```sql
+SELECT 
+    name AS index_name,
+    type_desc,
+    -- Check the index version
+    CAST(JSON_VALUE(CAST(properties AS nvarchar(max)), '$.Version') AS int) AS index_version
+FROM sys.indexes
+WHERE type_desc LIKE '%VECTOR%';
+```
+
+If the index version is not the latest, migrate it.
+
+**Validation 2: Query plan uses the vector index.**
+
+Run a representative `VECTOR_SEARCH` query with `SET STATISTICS IO ON` and `SET STATISTICS TIME ON`. Check the execution plan. The plan should show a vector index seek, not a full table scan. If it shows a scan, the index is not being used.
+
+**Validation 3: Iterative filtering works.**
+
+Run a query with a relational predicate that filters out most of the nearest neighbors. Verify that the query returns the expected number of rows when qualifying data exists. If it returns fewer rows or zero rows, the iterative filtering is not working. Check the index version.
+
+**Validation 4: Performance is acceptable.**
+
+Measure the latency of typical vector search queries. Compare to the baseline from your previous vector store (if you had one). The acceptable latency depends on your application. For a real-time recommendation system, it might be milliseconds. For a batch RAG pipeline, it might be seconds. Define the threshold before you migrate and validate against it after.
+
+| **Validation Check** | **Query/Method** | **Expected Result** | **Action if Fail** |
+|:---|:---|:---|:---|
+| Index exists | `sys.indexes` where type is vector | Index present | Create index |
+| Index version | `sys.indexes` properties | Latest version | Migrate index version |
+| Index used | Execution plan for `VECTOR_SEARCH` | Index seek | Check query syntax (`WITH APPROXIMATE`) |
+| Iterative filtering | Filtered `VECTOR_SEARCH` query | Expected row count | Migrate index version |
+| Performance | `SET STATISTICS TIME` | Within threshold | Tune query or index |
+
+---
+
+## 24.6 When to Use SQL Server Vectors (and When Not To)
+
+I want to close this chapter with an honest assessment. Vector search in SQL Server is a real capability. It is not the right choice for every vector workload.
+
+**SQL Server vectors are the right choice when:**
+
+You already have relational data and you want to combine vector search with relational filters without maintaining a separate database. You want to reduce infrastructure sprawl. You have a moderate-scale vector workload (millions of embeddings, not billions). You are comfortable with the operational model of SQL Server and do not want to learn a new vector database platform.
+
+**SQL Server vectors are not the right choice when:**
+
+You have a massive-scale vector workload that requires specialized vector database features (sharding, replication, advanced index types). You need sub-millisecond latency at very high query throughput. You are already invested in a dedicated vector database and the integration cost of moving to SQL Server outweighs the consolidation benefit.
+
+**The honest assessment from the field:** Most enterprises migrating in 2027 do not have a production vector workload yet. They have experiments. They have proof-of-concepts. They have a few applications that are "exploring AI." The vector features in SQL Server 2025 are a future capability, not a migration driver. Enable them if you have a use case. Validate them if you plan to use them. But do not let them distract from the core migration work.
+
+---
+
+## 🧪 Lab 24A: Validate Vector Search on a Migrated Database
+
+**Objective:** Create a vector index, run a filtered vector search query, and validate that iterative filtering works and the index is used.
+
+**Prerequisites:**
+- SQL Server 2025 or Azure SQL Database with vector support.
+- A table with a `VECTOR` column containing at least 100 rows.
+- `PREVIEW_FEATURES` enabled (SQL Server 2025 only).
+
+**Step 1: Create the vector index.**
+
+```sql
+-- SQL Server 2025 only: Enable preview features
+ALTER DATABASE SCOPED CONFIGURATION SET PREVIEW_FEATURES = ON;
+GO
+
+-- Create the vector index (requires at least 100 rows)
+CREATE VECTOR INDEX idx_embedding ON dbo.Articles(embedding);
+```
+
+**Step 2: Run a basic vector search.**
+
+```sql
+DECLARE @qv VECTOR(5) = '[0.1, 0.2, 0.3, 0.4, 0.5]';
+
+SELECT TOP (10) WITH APPROXIMATE
+    t.id,
+    t.title,
+    r.distance
+FROM VECTOR_SEARCH(
+    TABLE = dbo.Articles AS t,
+    COLUMN = embedding,
+    SIMILAR_TO = @qv,
+    METRIC = 'cosine'
+) AS r
+ORDER BY r.distance;
+```
+
+**Step 3: Run a filtered vector search.**
+
+Add a WHERE clause that filters the results. Verify that the query returns the expected number of rows when qualifying data exists.
+
+```sql
+SELECT TOP (10) WITH APPROXIMATE
+    t.id,
+    t.title,
+    t.category,
+    r.distance
+FROM VECTOR_SEARCH(
+    TABLE = dbo.Articles AS t,
+    COLUMN = embedding,
+    SIMILAR_TO = @qv,
+    METRIC = 'cosine'
+) AS r
+WHERE t.category = 'Technology'
+ORDER BY r.distance;
+```
+
+**Step 4: Check the execution plan.**
+
+Enable the actual execution plan and rerun the query. Verify that the plan shows a vector index seek, not a table scan.
+
+**Step 5: Document the results.**
+
+Record the query latency, the number of rows returned, and whether the index was used. Compare to the baseline from your previous vector store if applicable.
+
+**Expected output:** A validated vector search implementation with confirmed index usage, correct filtered results, and documented performance.
+
+> **⚠️ WARNING:** The `WITH APPROXIMATE` syntax is required for the latest vector index version. Using the older `TOP_N` parameter syntax will return an error. Check the index version before writing queries.
+
+---
+
+## Chapter Summary
+
+Vector search is the newest SQL Server 2025 capability and the one with the least production operational experience. Approach it with discipline.
+
+SQL Server 2025 provides a native `VECTOR` data type, `VECTOR_DISTANCE` for exact search, and `VECTOR_SEARCH` with DiskANN indexes for approximate search. The syntax has evolved. The latest index version requires `SELECT TOP (N) WITH APPROXIMATE`.
+
+Iterative filtering is a significant improvement. The latest index version applies relational predicates during the vector search, not after. This makes filtered vector search reliable.
+
+`AI_GENERATE_EMBEDDINGS` requires an external model endpoint. It is convenient for demos but has real network, security, and cost implications for production.
+
+Validation after migration is essential. Check the index version, the execution plan, the iterative filtering behavior, and the performance.
+
+SQL Server vectors are the right choice for moderate-scale workloads that benefit from combining vector search with relational data. They are not the right choice for every vector workload. Do not let the AI hype distract from the core migration drivers.
+
+**Next chapter:** We will cover high availability and disaster recovery in Azure—the built-in HA of Azure SQL Database and Managed Instance, the Always On Availability Groups on Azure VMs, and the backup and restore strategies that protect your data after migration.
+
+---
+
+## References and Source Notes
+
+- Azure SQL Database GA announcement for vector indexes and `VECTOR_SEARCH` (September 2026), including iterative filtering, `SELECT TOP (N) WITH APPROXIMATE` syntax, and `FORCE_ANN_ONLY` hint: Microsoft Learn, Azure SQL Database what's new .
+- SQL Server 2025 AI capabilities including `VECTOR` data type, `VECTOR_DISTANCE`, DiskANN indexes, and `VECTOR_SEARCH`: Microsoft Learn training summary .
+- `VECTOR_SEARCH` syntax for latest vs. earlier index versions, iterative filtering behavior, `TOP (N) WITH APPROXIMATE` requirement, and minimum 100 rows for index creation: Microsoft Learn, VECTOR_SEARCH T-SQL reference .
+- Managed Instance update policy feature gates: SQL Server 2025 policy includes vector indexes and `VECTOR_SEARCH` in preview; Always-up-to-date policy includes them as GA: Microsoft Learn, Update Policy .
+- `AI_GENERATE_EMBEDDINGS`, `CREATE EXTERNAL MODEL`, and related AI functions: Microsoft Learn, What's new in SQL Server 2025 .
+- SQL Server 2025 DOP Feedback and Query Store for readable secondaries default-on: Microsoft Learn, What's new in SQL Server 2025 .
+
+**Verification Needed:** The exact behavior of vector index migration between versions should be validated against your specific build. The performance characteristics of DiskANN indexes on your hardware and workload should be tested before production deployment. The cost of `AI_GENERATE_EMBEDDINGS` depends on your model provider and usage volume; calculate before bulk operations.
+
+---
+
+
