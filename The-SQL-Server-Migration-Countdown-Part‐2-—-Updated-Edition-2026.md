@@ -1,9 +1,4 @@
-# Chapter 27: Case Study — Financial Services Migration (The Double-Entry Ledger That Could Not Fail)
 
-**Book Title:** The SQL Server Migration Countdown — Updated Edition  
-**Author:** Ahsan Kabir  
-**Edition:** 2026–2027 Professional Reference  
-**Date:** November 2026  
 
 
 ---
@@ -1425,7 +1420,12 @@ The migration itself can be automated. Assessment, provisioning, and migration e
 
 ---
 
+# Chapter 27: Case Study — Financial Services Migration (The Double-Entry Ledger That Could Not Fail)
 
+**Book Title:** The SQL Server Migration Countdown — Updated Edition  
+**Author:** Ahsan Kabir  
+**Edition:** 2026–2027 Professional Reference  
+**Date:** November 2026  
 
 
 I want to start this chapter with a confession. Financial services migrations are the ones that keep me up at night. Not because the technology is harder. Because the consequences of failure are different. A retail website that goes down for an hour loses revenue. A payment system that goes down for an hour loses trust. And in financial services, trust is the entire business.
