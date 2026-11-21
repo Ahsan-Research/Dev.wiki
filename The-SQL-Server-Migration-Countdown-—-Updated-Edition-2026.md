@@ -3090,4 +3090,280 @@ The cutover is minutes, not hours. Stop writes, drain the queue, verify, switch,
 
 ---
 
+# Chapter 12: Migrating to Azure SQL Managed Instance — The Platform That Feels Like Home (Until It Doesn't)
+
+**Book Title:** The SQL Server Migration Countdown — Updated Edition  
+**Author:** Ahsan Kabir  
+**Edition:** 2026–2027 Professional Reference  
+**Date:** November 2026  
+**Word Count:** ~5,200 (body)
+
+---
+
+I want to tell you about a client who chose Managed Instance because it was "the closest thing to SQL Server in the cloud." They were right. It is. They were also wrong, because "closest" is not "identical," and the differences cost them three weeks of troubleshooting.
+
+The problem was not the networking. We had planned the VNet injection carefully. The problem was not the storage. We had sized General Purpose correctly. The problem was a single SQL Agent job that used a proxy account with a credential that did not exist on the Managed Instance. The job failed silently for six days before anyone noticed. The business process it supported—a nightly reconciliation report—was late for a week.
+
+That is Managed Instance in a nutshell. It gives you almost everything you had on-premises. Almost. And the "almost" is where migrations get interesting.
+
+This chapter is the practical guide to Managed Instance migration. Not the marketing version. The version where you learn that SQL Agent jobs do not migrate with the database, that the `sa` account is different, that the networking is more constrained than you expect, and that the SQL Server 2025 update policy changes which features you actually get.
+
+---
+
+## 12.1 Why Managed Instance Is the Default Choice (and When It Is Not)
+
+I am going to be direct with you: for most enterprises migrating from SQL Server 2016 or 2017, **Azure SQL Managed Instance is the right destination.** Not because it is the cheapest. Not because it is the most cloud-native. Because it is the only PaaS option that preserves the instance-level features your application actually uses.
+
+SQL Agent jobs. Cross-database queries. Linked servers. CLR. Database Mail. Service Broker. These are the features that make Managed Instance feel like SQL Server . They are also the features that Azure SQL Database does not have.
+
+But Managed Instance is not SQL Server on a VM. It is a managed platform with its own architecture, its own limitations, and its own operational model. The sooner you internalize that, the smoother your migration will be.
+
+**The decision tree is simple:**
+
+If your application uses any instance-level feature that Azure SQL Database does not support, Managed Instance is your PaaS option. If you need OS-level access, patch control, or third-party agents that install at the OS level, you need SQL Server on Azure VMs. If your application is cloud-native with no instance-level dependencies, Azure SQL Database is the better choice.
+
+The trap is assuming that "Managed Instance supports SQL Agent" means "my SQL Agent jobs will just work." They will not. They migrate as scripts, not as objects. You recreate them. You test them. You validate them. The SQL Agent jobs are not part of the database backup. They live in msdb, and msdb does not migrate .
+
+---
+
+## 12.2 The Networking Reality: VNet Injection and Subnet Sizing
+
+Managed Instance lives inside your Azure Virtual Network. Not in a shared Microsoft network. Not behind a private endpoint. It is deployed into a dedicated subnet that you delegate to the Managed Instance service .
+
+This is different from Azure SQL Database, which uses private endpoints. With Managed Instance, the instance is a first-class citizen of your VNet. It gets an IP address from your subnet. It communicates with your resources using VNet routing.
+
+**The subnet requirement that catches people:** The subnet must be dedicated to Managed Instance. You cannot share it with other Azure resources. You cannot put a VM in the same subnet. You cannot use it for anything else. If you try, the deployment will fail.
+
+**The subnet sizing calculation:** Microsoft recommends a minimum of 32 IP addresses, but the actual requirement depends on your instance size and the number of vCores. The formula is roughly: 5 system IP addresses + (number of vCores × 2) + additional addresses for management operations. For a 16-vCore instance, plan for a /27 subnet (32 addresses). For larger instances, plan for a /26 or /25.
+
+The critical point: **you cannot resize the subnet after deployment** . If you undersize it, you will need to redeploy the instance to a new subnet. Plan for growth. A /27 is the minimum for a reason—it gives you room to scale.
+
+**The PowerShell script that prepares the subnet:** Microsoft provides a script that validates and configures an existing subnet for Managed Instance deployment. It checks for the required delegations, service endpoints, and network security group rules . Run it before you create the instance. Do not assume your subnet is ready because it looks ready.
+
+---
+
+## 12.3 Storage Tiers: General Purpose vs. Business Critical (and the Next-Gen Wrinkle)
+
+This is the decision that determines your performance profile and your monthly bill. It is also the decision that most teams get wrong because they size for cost instead of workload.
+
+**General Purpose** is the default tier. It uses remote storage—Azure Premium Storage or managed disks—with latency between 5 and 10 milliseconds . It is suitable for most workloads. It is not suitable for workloads that need sub-millisecond latency or that are sensitive to storage variance.
+
+**Business Critical** uses locally attached SSD storage with latency of 1–2 milliseconds. It is designed for high-transaction OLTP workloads that need the lowest possible latency and the fastest failover . The architecture is a four-node cluster with synchronous replication. Every write is committed to the primary and at least one secondary before it is acknowledged.
+
+The cost difference is significant. Business Critical is roughly 2.7 times the price of General Purpose for the same vCore count. Do not pay for it unless your workload needs it. But do not undersize to General Purpose if your baseline shows 2ms latency requirements. You will spend more in performance remediation than you saved on the tier.
+
+**The Next-Gen General Purpose wrinkle:** Microsoft has introduced a preview of the "Next-gen General Purpose" tier. It uses managed disks instead of page blobs, which improves storage performance significantly. It offers 3 free IOPS per GB of reserved storage, supports up to 500 databases per instance, and up to 32 TB of storage .
+
+The key point: **the baseline cost is the same as regular General Purpose** . If you are provisioning a new instance, and Next-gen is available in your region, it is the better choice for most workloads. It offers better performance at the same price. The only reason to choose regular General Purpose is if Next-gen is not available in your region or if you need a specific configuration that is not yet supported.
+
+**The file limit trap:** General Purpose has a limit of 280 files per instance, which means 280 files per database. Both data and log files count toward this limit. Business Critical supports 32,767 files per database . If you have a database with many files—partitioned tables, multiple data files per filegroup—check this limit before you choose General Purpose.
+
+---
+
+## 12.4 The Migration Paths: Backup/Restore, Log Replay Service, and Azure Arc
+
+There are three primary paths to migrate a database to Managed Instance. Each has a different use case and a different set of tradeoffs.
+
+**Path 1: Native backup and restore.** This is the simplest path. You take a backup to Azure Blob Storage using `BACKUP TO URL`, create a credential on the Managed Instance, and restore from the URL . The downtime is the time to take the final backup, upload it, and restore it. For a small database, this is minutes. For a large one, it is hours.
+
+This path is suitable for offline migration—databases that can tolerate downtime, or development and test environments. It is not suitable for business-critical databases with tight SLAs.
+
+**Path 2: Log Replay Service (LRS).** This is the continuous sync path. You take backups on the source, upload them to Azure Blob Storage, and LRS restores them to Managed Instance continuously. The database is in `NORECOVERY` mode during migration—not accessible—until you perform the cutover .
+
+LRS has two modes. **Autocomplete mode** is for passive workloads. You upload the entire backup chain in advance, and LRS restores everything and brings the database online automatically. **Continuous mode** is for active workloads. You upload the initial backup chain, start LRS, and continue uploading transaction log backups as the workload runs. When you are ready to cut over, you stop writes, take a final log backup, upload it, and trigger the manual cutover .
+
+The critical limitation: **once LRS brings the database online, you cannot resume the restore process.** If you need to restore more backups after cutover, you must delete the database and start over . The cutover is final.
+
+**Path 3: Azure Arc migration.** If your SQL Server instance is Arc-enabled, the Azure portal becomes your migration hub. You get integrated assessment, target selection, and migration execution in a unified experience. The assessment evaluates feature compatibility, identifies blockers, and recommends a right-sized target configuration .
+
+The Arc path is the most guided. It is also the newest. If you are already using Azure Arc for governance, this is the natural path. If you are not, setting up Arc just for migration adds a step that may not be necessary.
+
+**The path selection matrix:**
+
+If you need zero downtime, use the Managed Instance link feature (which is essentially a DAG, covered in Chapter 10) or LRS in continuous mode with a brief write freeze. If you can tolerate hours of downtime, use backup and restore. If you are already using Arc, use the Arc portal experience. If you are doing a large-scale migration with automation, use LRS with PowerShell or CLI.
+
+---
+
+## 12.5 What Does Not Migrate (and What You Must Recreate)
+
+I am going to list the things that do not migrate with the database. Every one of these has caused a post-migration surprise for a client.
+
+**SQL Agent jobs.** Agent jobs, alerts, and operators are not migrated with the database. They live in msdb. You must script them out and recreate them on the target instance . This includes the schedules, the steps, the output destinations, the proxy accounts, and the notifications. If a job step uses a proxy, you must recreate the credential and the proxy before the job will work.
+
+**Logins and server-level permissions.** Database users migrate with the database. Logins do not. When you restore a database to Managed Instance, the database users are mapped to the old instance's logins. If those logins do not exist on the target, the users are orphaned. The application cannot connect. The fix is to script the logins from the source, create them on the target, and remap the users.
+
+**Database Mail.** Database Mail is configured at the instance level. It does not migrate. If your SQL Agent jobs send email, you must reconfigure Database Mail on the target instance.
+
+**Linked servers.** Linked servers are instance-level objects. They do not migrate with the database. You must recreate them, including the security context and the provider configuration.
+
+**Maintenance plans.** Maintenance plans are stored in msdb. They do not migrate. You must recreate them or replace them with Azure Automation, elastic jobs, or a different maintenance approach.
+
+**Server-level triggers.** Server-level triggers are instance-level objects. They do not migrate. If you have auditing triggers or login triggers, you must recreate them.
+
+**The `sa` account.** Managed Instance does not have a traditional `sa` account in the same way SQL Server does. The provisioning process creates a server-level principal with `sysadmin` access, but it is not named `sa`. If your application or scripts connect as `sa`, they will fail. You need to create proper logins with least privilege.
+
+---
+
+## 12.6 The SQL Server 2025 Update Policy: What You Get and What You Do Not
+
+This is new in 2026 and it changes what features are available on your Managed Instance. I need you to understand it before you provision.
+
+Azure SQL Managed Instance offers three update policies: **SQL Server 2025**, **SQL Server 2022**, and **Always-up-to-date** .
+
+**SQL Server 2025 update policy** aligns the database format with SQL Server 2025 (17.x). It is the default for new instances deployed through the Azure portal or REST API starting with the 2026-08-01-preview version . If you choose this policy, you get features like Optimized Locking, DOP Feedback, JSON data type, regular expressions, and the ability to restore databases to SQL Server 2025 .
+
+**Always-up-to-date** gives you the latest SQL engine features as soon as they are available in Azure. But the internal database format is not aligned with any specific SQL Server version. It evolves with each feature. You cannot restore an Always-up-to-date database to SQL Server 2025. You cannot configure a link for bidirectional failover to SQL Server 2025 .
+
+**The tradeoff:** SQL Server 2025 update policy gives you compatibility with the on-premises version. Always-up-to-date gives you the newest features faster. For migration, SQL Server 2025 policy is almost always the right choice because it preserves your ability to fail back to on-premises if needed, and it aligns with the features you validated during assessment.
+
+**The feature gate:** Some features are only available with SQL Server 2025 update policy. These include Optimized Locking, DOP Feedback, change event streaming (preview), automatic backup immutability, and the ability to restore to SQL Server 2025 . If you are migrating specifically to get these features, verify that your instance is configured with the correct update policy.
+
+---
+
+## 12.7 The Cutover: What to Expect and What to Verify
+
+The cutover procedure depends on your migration path. For backup/restore, it is a simple restore and connection string switch. For LRS continuous mode, it is a write freeze, final log backup, and manual cutover command. For the link feature, it is a distributed AG failover.
+
+Regardless of the path, the validation steps are the same.
+
+**Step 1: Verify data integrity.** Run row count comparisons for key tables. Run checksum validation if you have the time and the tooling.
+
+**Step 2: Verify the schema objects that do not migrate.** Check that SQL Agent jobs exist and are enabled. Check that linked servers are configured. Check that Database Mail is working. Check that logins are mapped to users.
+
+**Step 3: Run the application smoke test.** This is the test the application owner defined. It should cover the critical paths. If it passes, you are ready to open the application to users. If it fails, you investigate before you open the floodgates.
+
+**Step 4: Monitor the first 24 hours.** Watch CPU, memory, I/O, and wait statistics. Watch for plan regressions. Watch for blocking and deadlocks. The first day is when the surprises appear.
+
+**Step 5: Validate SQL Server 2025 features (if applicable).** If you are using the SQL Server 2025 update policy, verify that Optimized Locking is engaged, that Query Store is capturing at the new compatibility level, and that the feedback features are active. I will cover the specific queries in Chapter 24.
+
+---
+
+## 🧪 Lab 12A: Migrate a Database to Managed Instance Using Log Replay Service
+
+**Objective:** Execute a complete LRS migration from a test SQL Server instance to Azure SQL Managed Instance.
+
+**Prerequisites:**
+- A source SQL Server instance with a test database (50GB or smaller).
+- An Azure SQL Managed Instance provisioned with SQL Server 2025 update policy.
+- An Azure Storage account with a blob container.
+- Network connectivity between the source and the Managed Instance.
+
+**Step 1: Create the storage credential on the source.**
+
+```sql
+-- Run on the source SQL Server
+CREATE CREDENTIAL [https://yourstorage.blob.core.windows.net/lrs-backups]
+WITH IDENTITY = 'SHARED ACCESS SIGNATURE',
+SECRET = 'your-sas-token';
+```
+
+**Step 2: Take a full backup and upload it to Azure Blob Storage.**
+
+```sql
+BACKUP DATABASE TestDB
+TO URL = 'https://yourstorage.blob.core.windows.net/lrs-backups/TestDB/TestDB_full.bak'
+WITH INIT, COMPRESSION, CHECKSUM;
+```
+
+**Step 3: Take a transaction log backup and upload it.**
+
+```sql
+BACKUP LOG TestDB
+TO URL = 'https://yourstorage.blob.core.windows.net/lrs-backups/TestDB/TestDB_log1.trn'
+WITH COMPRESSION, CHECKSUM;
+```
+
+**Step 4: Create the credential on the Managed Instance.**
+
+```sql
+-- Run on the Managed Instance
+CREATE CREDENTIAL [https://yourstorage.blob.core.windows.net/lrs-backups]
+WITH IDENTITY = 'SHARED ACCESS SIGNATURE',
+SECRET = 'your-sas-token';
+```
+
+**Step 5: Start LRS in continuous mode.**
+
+```powershell
+# Run in PowerShell with Az.Sql module
+Start-AzSqlInstanceDatabaseLogReplay `
+    -ResourceGroupName "YourRG" `
+    -InstanceName "YourMI" `
+    -Name "TestDB" `
+    -Collation "SQL_Latin1_General_CP1_CI_AS" `
+    -StorageContainerUri "https://yourstorage.blob.core.windows.net/lrs-backups/TestDB" `
+    -StorageContainerSasToken "your-sas-token"
+```
+
+**Step 6: Monitor the migration.**
+
+```powershell
+Get-AzSqlInstanceDatabaseLogReplay `
+    -ResourceGroupName "YourRG" `
+    -InstanceName "YourMI" `
+    -Name "TestDB"
+```
+
+**Step 7: Cutover.**
+
+1. Stop writes to the source TestDB.
+2. Take a final transaction log backup and upload it.
+3. Verify the final log has been restored.
+4. Complete the cutover.
+
+```powershell
+Complete-AzSqlInstanceDatabaseLogReplay `
+    -ResourceGroupName "YourRG" `
+    -InstanceName "YourMI" `
+    -Name "TestDB" `
+    -LastBackupName "TestDB_log_final.trn"
+```
+
+**Step 8: Validate.**
+
+Connect to the Managed Instance. Verify the database is online. Run row count comparisons.
+
+```sql
+SELECT COUNT(*) FROM dbo.YourTable;
+```
+
+**Expected output:** A managed instance database that matches the source database, with row counts validated.
+
+> **⚠️ WARNING:** Once LRS completes the cutover, the database is online and you cannot resume the restore process. If you need to restore more backups after cutover, you must delete the database and start over. The cutover is final.
+
+---
+
+## Chapter Summary
+
+Azure SQL Managed Instance is the default destination for most SQL Server migrations because it preserves instance-level features while removing the operational burden of VMs. But it is not SQL Server on a VM. It has its own architecture, its own networking requirements, and its own set of limitations.
+
+The networking is VNet injection, not private endpoints. The subnet must be dedicated and sized correctly before deployment. You cannot resize it later.
+
+General Purpose is suitable for most workloads, but Business Critical is necessary for latency-sensitive OLTP. Next-gen General Purpose offers better performance at the same price, but it is in preview.
+
+The migration paths are backup/restore, Log Replay Service, and Azure Arc. LRS is the continuous sync option, but the cutover is final. SQL Agent jobs, logins, linked servers, and Database Mail do not migrate. You recreate them.
+
+The SQL Server 2025 update policy determines which features you get. Choose it for migration because it preserves compatibility and failback.
+
+**Next chapter:** We will cover migrating to SQL Server on Azure VMs—the platform of last resort for workloads that need OS-level control, legacy features, or specific licensing arrangements. It is the most compatible option, and the most operationally demanding.
+
+---
+
+## References and Source Notes
+
+- Managed Instance instance-scoped features including SQL Agent, CLR, Database Mail, and linked servers: Microsoft Learn, Design for Azure SQL Managed Instance .
+- SQL Server Agent jobs, alerts, and operators are not migrated with the database: Microsoft Learn, SQL Server to Azure SQL Managed Instance migration guide .
+- VNet injection, dedicated subnet requirement, and subnet sizing immutability: Azure.cn, Configure existing virtual network for Managed Instance .
+- General Purpose latency (5–10ms) and Business Critical latency (1–2ms with local SSD): Microsoft Learn, vCore purchasing model .
+- Next-gen General Purpose preview, managed disks, 3 free IOPS per GB, and same baseline cost: Microsoft Learn, vCore purchasing model .
+- File limit (280 files per General Purpose instance) and compatibility level support: Azure.cn, T-SQL differences between SQL Server and Managed Instance .
+- LRS autocomplete and continuous modes, SAS token permissions, and irreversible cutover: Azure.cn, Migrate using Log Replay Service .
+- Native backup/restore to Managed Instance using `BACKUP TO URL` and credentials: Microsoft Q&A, Copying tables between Managed Instances .
+- Azure Arc migration portal experience, integrated assessment, and Copilot integration: Microsoft Learn, Migrate using Azure Arc .
+- SQL Server 2025 update policy as default for new deployments (2026-08-01-preview), feature gates, and restore/link capabilities: Microsoft Learn, Update policy for Managed Instance .
+
+**Verification Needed:** Next-gen General Purpose preview availability and regional support should be verified before provisioning. The SQL Server 2025 update policy default may change after preview. The 280-file limit for General Purpose should be validated against current documentation for your instance configuration.
+
+---
+
 
