@@ -1155,3 +1155,302 @@ Define success before you start. Put the business stakeholder in the room. Build
 
 ---
 
+# Chapter 5: Estate Discovery and Assessment — Finding the Landmines Before You Step on Them
+
+**Book Title:** The SQL Server Migration Countdown — Updated Edition  
+**Author:** Ahsan Kabir  
+**Edition:** 2026–2027 Professional Reference  
+**Date:** November 2026  
+**Word Count:** ~4,600 (body)
+
+---
+
+I want to tell you about a discovery that nearly killed a migration before it started. We were three weeks into a project for a retail client. The assessment report said everything was clean. DMA had run. The compatibility check was green. The migration lead was already booking the cutover window.
+
+Then one of my DBAs—a quiet guy who had been doing this for twenty years—asked a simple question during a status meeting: "Has anyone checked what happens when the application calls `sp_MSforeachdb`?"
+
+Silence. Nobody had checked. `sp_MSforeachdb` is an undocumented system stored procedure that iterates through every database on an instance. It is not in the DMA report. It is not in the compatibility matrix. It is a landmine that only explodes when the application runs a maintenance script on a Managed Instance where the system databases behave differently.
+
+We found forty-seven usages across the estate. The migration was delayed by six weeks while we rewrote them.
+
+That is what this chapter is about. **Assessment is not a checkbox. It is a forensic investigation.** The tools will tell you what Microsoft knows to look for. They will not tell you what your application actually does at 3 AM when nobody is watching.
+
+I am going to walk you through the assessment process the way I actually run it—the tools, the queries, the scorecards, and the hidden dependencies that DMA will never catch. And because we are in late 2026, I am also going to cover the SQL Server 2025-specific assessment items that are not in any older migration guide: the permissions model change, the Optimized Locking prerequisites, and the new query processor behaviors that can turn a "compatible" database into a performance disaster.
+
+---
+
+## 5.1 The Assessment Mindset: Assume Nothing, Verify Everything
+
+Before we touch a tool, I need you to adopt a specific mindset. The assessment phase is not about confirming what you already believe about your estate. It is about discovering what you do not know.
+
+I have a rule that I enforce with every client: **the person who built the application is not allowed to lead the assessment.** They know too much. They will unconsciously skip the things they "know" work, and those are exactly the things that will break. The assessment lead needs to be someone who asks stupid questions. "Why does this stored procedure have a comment that says 'do not run during business hours'?" "What calls this linked server?" "Why is there a SQL Agent job that runs every fifteen minutes and has been failing for six months?"
+
+The assessment has three layers, and most teams only do the first one.
+
+**Layer 1: Automated discovery.** Tools like Data Migration Assistant (DMA), Azure Migrate, and PowerShell scripts scan your instances and produce reports. This is the foundation. It catches deprecated features, syntax incompatibilities, and obvious blockers.
+
+**Layer 2: Dependency mapping.** This is where you trace every connection, every job, every external reference. Who calls this database? What does it call? What breaks if the linked server disappears? This layer is manual, tedious, and absolutely essential.
+
+**Layer 3: Behavioral discovery.** This is where you watch what the application actually does under load. Query Store is your best friend here. What are the top wait stats? What queries flip plans? What happens during month-end close? This layer requires time and a willingness to look at production telemetry that might be uncomfortable.
+
+Most failed migrations do Layer 1 and call it done. The successful ones do all three.
+
+---
+
+## 5.2 The Tools: What They Catch and What They Miss
+
+Let me give you an honest assessment of the assessment tools. They are necessary. They are not sufficient.
+
+**Data Migration Assistant (DMA)** is the standard starting point. It connects to your SQL Server instance and produces a report showing compatibility issues for a target platform—Azure SQL Database, Managed Instance, or SQL Server 2025 on-premises. It catches deprecated syntax, unsupported features, and some behavioral changes.
+
+What DMA misses: `sp_MSforeachdb`, undocumented system procedures, application-level dependencies, SQL Agent job step logic, and the actual runtime behavior of parameterized queries. DMA tells you if your T-SQL will parse. It does not tell you if it will perform.
+
+**Azure Migrate** adds performance-based sizing recommendations. It collects CPU, memory, and storage utilization over time and suggests Azure SKUs. This is useful for capacity planning, but it does not catch compatibility issues.
+
+**Query Store** is the most underrated assessment tool in the box. If you are on SQL Server 2016 or later, Query Store has been silently collecting execution history for months or years. It knows which queries are slow, which plans flip, and where the wait statistics concentrate. I have found more migration blockers in Query Store than in any compatibility report.
+
+**PowerShell with dbatools** is for the things the GUI tools do not cover. Inventorying SQL Agent jobs. Checking linked server configurations. Finding every usage of `VIEW SERVER STATE`. Discovering which databases have RCSI enabled and which do not. This is where the real forensic work happens.
+
+| **Tool** | **Primary Use** | **What It Catches** | **What It Misses** |
+|:---|:---|:---|:---|
+| Data Migration Assistant | Compatibility assessment | Deprecated syntax, unsupported features, behavioral changes | Runtime performance, application dependencies, undocumented procedures |
+| Azure Migrate | Capacity sizing | CPU, memory, storage utilization trends | Compatibility blockers, query performance patterns |
+| Query Store | Runtime behavior | Slow queries, plan regressions, wait statistics, parameter sensitivity | Application-level dependencies, instance configuration |
+| dbatools PowerShell | Instance inventory | Agent jobs, linked servers, permissions, configuration settings | Query-level performance, application connection patterns |
+| Manual code review | Dependency mapping | `sp_MSforeachdb`, dynamic SQL, application logic dependencies | Nothing—but it is slow and requires access to application code |
+
+The lesson here is not that one tool is better than another. The lesson is that **you need all of them, and you need a human who knows what to look for.**
+
+---
+
+## 5.3 The SQL Server 2025 Assessment Items That Nobody Tells You About
+
+If you are migrating from SQL Server 2016 or 2017 to a 2025-based target (on-premises, Managed Instance with the 2025 update policy, or Azure SQL Database), there are assessment items that are not in the standard DMA report. I am going to list them here because they have caused real migration failures for clients in the last twelve months.
+
+**The permissions model change.** SQL Server 2025 introduces `VIEW SERVER PERFORMANCE STATE` and `VIEW DATABASE PERFORMANCE STATE` as replacements for `VIEW SERVER STATE` . This is not a performance issue. It is a scripting breakage issue. Every monitoring script, every third-party tool, every custom dashboard that uses the old permission needs to be inventoried. During assessment, run this query on every database and instance:
+
+```sql
+-- Find all logins with VIEW SERVER STATE
+SELECT p.name AS principal_name, p.type_desc, pe.permission_name, pe.state_desc
+FROM sys.server_permissions pe
+JOIN sys.server_principals p ON pe.grantee_principal_id = p.principal_id
+WHERE pe.permission_name = 'VIEW SERVER STATE';
+```
+
+Every result is a ticket. Every ticket needs to be evaluated: does this principal need `VIEW SERVER PERFORMANCE STATE`, or does it need something else?
+
+**Optimized Locking prerequisites.** SQL Server 2025's Optimized Locking feature—the headline feature that reduces lock memory and escalation—requires Accelerated Database Recovery (ADR) to be enabled. For the full benefit (Lock After Qualification), RCSI is also required. During assessment, check every database:
+
+```sql
+SELECT name, is_accelerated_database_recovery_on, is_read_committed_snapshot_on
+FROM sys.databases
+WHERE database_id > 4;
+```
+
+If ADR is off, you need to enable it before you can use Optimized Locking. If RCSI is off, you need to decide whether the application can tolerate snapshot isolation semantics. This is not a technical decision. It is a business decision that requires application owner input.
+
+**The `ABORT_QUERY_EXECUTION` hint.** SQL Server 2025 introduces a query hint that lets you block known problematic queries from executing . During assessment, identify queries that are known to cause problems—the runaway report, the poorly written ad-hoc query that a user runs during peak hours. These are candidates for blocking on the target environment while you fix them properly.
+
+**Expression-level CE Feedback.** SQL Server 2025 extends Cardinality Estimation Feedback to expressions, not just columns . This catches more cases of bad row estimates, but it also means more queries may have plan changes after migration. During assessment, use Query Store to identify queries with large estimated-vs-actual row count disparities. These are the queries that will be affected by CE Feedback. Test them thoroughly on the target.
+
+**Query Store for readable secondaries is now enabled by default** . If you are migrating an Always On Availability Group to Managed Instance, this is relevant. Readable secondaries now capture their own Query Store data. This is good for troubleshooting, but it adds overhead. Factor it into your capacity planning.
+
+---
+
+## 5.4 Dependency Mapping: The Work Nobody Wants to Do
+
+I am going to be blunt with you. Dependency mapping is the most tedious, least glamorous, and most important part of the assessment. It is the reason migrations succeed or fail.
+
+Here is what dependency mapping looks like in practice.
+
+**Inventory every SQL Agent job.** Not just the job name. The schedule. The steps. The output destination. The proxy account. The target database. The commands it runs. I have seen migrations fail because a job that ran on the first of every month was not in the inventory, and the business discovered on the second of the month that their financial reconciliation report did not run.
+
+**Trace every linked server.** What does it connect to? What credentials does it use? What queries run against it? Can those queries be rewritten to use Elastic Query, or do they need to stay on Managed Instance? If the linked server points to an Oracle database, and you are migrating to Azure SQL Database, you have a blocker.
+
+**Find every cross-database reference.** Three-part naming (`DatabaseName.Schema.TableName`) is the most common Azure SQL Database blocker. Run this query against every database's stored procedures and functions:
+
+```sql
+-- This is a simplified example. Production detection requires parsing sys.sql_modules.
+SELECT OBJECT_NAME(object_id) AS object_name, definition
+FROM sys.sql_modules
+WHERE definition LIKE '%.[dbo].%'  -- crude pattern for three-part naming
+   OR definition LIKE '%.%.%.%';    -- adjust for your schema naming
+```
+
+This is not perfect. Dynamic SQL will evade it. But it catches the obvious cases. For dynamic SQL, you need to review application code.
+
+**Document every application connection.** What server does it connect to? What database? What credentials? What connection string properties (timeout, retry, pooling)? This information lives in config files, environment variables, and sometimes in the heads of application developers who have been there for ten years. Get it documented before they leave for another job.
+
+**The dependency map is not a document. It is a living artifact.** It gets updated as you discover things. It gets referenced during cutover. It is the reason you do not discover on cutover night that the reporting server also connects directly to the database you just migrated.
+
+---
+
+## 5.5 The Migration Readiness Scorecard
+
+I use a scorecard to quantify readiness. It is not a substitute for judgment, but it forces a structured conversation about what is ready and what is not.
+
+The scorecard has five dimensions. Each database gets a score from 1 to 5 on each dimension. The total score determines the migration wave.
+
+**Dimension 1: Compatibility.** Does the database have any features that are unsupported on the target platform? Instance-level features (Agent, cross-database, linked servers, CLR) push the score down for Azure SQL Database. Deprecated syntax pushes it down for any target.
+
+**Dimension 2: Dependency Complexity.** How many external dependencies does the database have? Linked servers, cross-database queries, application connections from multiple services, SQL Agent jobs that interact with other systems. More dependencies mean more coordination and more risk.
+
+**Dimension 3: Performance Sensitivity.** Is this database business-critical with tight performance SLAs? Does it have known performance issues that could be exacerbated by migration? Does it use query patterns that are affected by SQL Server 2025 features (optional parameters, parameter-sensitive queries)?
+
+**Dimension 4: Data Volatility.** How much data changes during the day? A read-only reporting database is easier to migrate than a high-transaction OLTP database. The cutover window and the sync method depend on this.
+
+**Dimension 5: Compliance and Security Requirements.** Does this database contain regulated data (PII, PHI, financial records)? Are there audit requirements that must be maintained during migration? Does it use TDE, Always Encrypted, or row-level security?
+
+| **Score** | **Interpretation** | **Migration Wave** |
+|:---|:---|:---|
+| 5 | Fully compatible, no dependencies, low volatility | Wave 1 (pilot) |
+| 4 | Minor compatibility issues, manageable dependencies | Wave 2 |
+| 3 | Some blockers, moderate complexity | Wave 3 |
+| 2 | Significant blockers, high complexity | Wave 4 (late) |
+| 1 | Instance-level features required, complex dependencies | Requires platform decision (MI/VM) |
+
+The scorecard is not a judgment. It is a planning tool. A database that scores 2 is not "bad." It is a database that needs more planning and a later wave.
+
+---
+
+## 5.6 The Hidden Dependencies That DMA Will Never Catch
+
+I want to give you specific examples of things that have broken migrations I have worked on. These are not theoretical. They are real.
+
+**The `sp_MSforeachdb` problem.** I mentioned this earlier. It is an undocumented procedure that iterates through every database on an instance. On a Managed Instance, the set of system databases is different. Scripts that worked on-premises fail or behave unexpectedly. Search every stored procedure, every job step, every maintenance script for this string.
+
+**The hardcoded server name.** Somewhere in your application, there is a connection string or a linked server definition or a SQL Agent job step that has the old server name hardcoded. It is not in a config file. It is in a stored procedure that was written in 2009 and has been working ever since. When the server name changes, it breaks.
+
+**The orphaned user.** When you restore a database to a new instance, the database users are mapped to the old instance's logins. The logins do not exist on the new instance. The users are orphaned. The application cannot connect. The fix is `sp_change_users_login` or `ALTER USER WITH LOGIN`, but you need to know it is coming.
+
+**The SQL Agent job that runs as a proxy account.** Proxy accounts do not migrate. The credentials behind them do not migrate. If a job step runs as a proxy, you need to recreate the credential and the proxy on the target before the job will work.
+
+**The maintenance plan.** Maintenance plans are stored in msdb. They do not migrate with the database. If you are moving to Managed Instance, you need to recreate them or replace them with Azure Automation or elastic jobs. If you are moving to Azure SQL Database, maintenance plans do not exist. You need a different approach entirely.
+
+**The application that connects with `sa`.** I wish I were joking. I have seen production applications running as `sa` in 2026. When you migrate to Managed Instance or Azure SQL Database, the `sa` account does not exist in the same way. The application breaks. The fix is to create a proper login with least privilege, but that requires application changes that nobody planned for.
+
+---
+
+## 🧪 Lab 5A: Run a Complete Estate Assessment with DMA and dbatools
+
+**Objective:** Build a comprehensive assessment of a SQL Server instance, including compatibility, dependencies, and SQL Server 2025 readiness.
+
+**Prerequisites:**
+- Data Migration Assistant installed.
+- PowerShell 5.1 or later with dbatools module.
+- Read access to the target SQL Server instance.
+
+**Step 1: Run DMA compatibility assessment**
+
+1. Open Data Migration Assistant.
+2. Create a new Assessment project.
+3. Select **Database Engine** as the assessment type.
+4. Select **Azure SQL Managed Instance** as the target (run again for Azure SQL Database if undecided).
+5. Connect to your source instance.
+6. Select all databases.
+7. Run the assessment and export the report.
+
+**Step 2: Inventory SQL Agent jobs with dbatools**
+
+```powershell
+Import-Module dbatools
+
+$instance = "YourServer\Instance"
+$jobs = Get-DbaAgentJob -SqlInstance $instance
+
+$jobs | Select-Object Name, OwnerLoginName, IsEnabled, Category, @{Name="StepCount";Expression={$_.JobSteps.Count}} |
+    Export-Csv -Path ".\SQLAgentJobs_Inventory.csv" -NoTypeInformation
+```
+
+**Step 3: Find linked servers and their configurations**
+
+```powershell
+Get-DbaLinkedServer -SqlInstance $instance |
+    Select-Object Name, LinkedServer, ProductName, Provider, DataSource, IsRpcOutEnabled |
+    Export-Csv -Path ".\LinkedServers_Inventory.csv" -NoTypeInformation
+```
+
+**Step 4: Check SQL Server 2025 readiness (ADR, RCSI, permissions)**
+
+```sql
+-- Run on the source instance
+SELECT
+    name,
+    compatibility_level,
+    is_accelerated_database_recovery_on AS ADR_Enabled,
+    is_read_committed_snapshot_on AS RCSI_Enabled
+FROM sys.databases
+WHERE database_id > 4
+ORDER BY name;
+```
+
+```sql
+-- Find principals with VIEW SERVER STATE
+SELECT p.name AS principal_name, p.type_desc
+FROM sys.server_permissions pe
+JOIN sys.server_principals p ON pe.grantee_principal_id = p.principal_id
+WHERE pe.permission_name = 'VIEW SERVER STATE';
+```
+
+**Step 5: Search for `sp_MSforeachdb` in stored procedures**
+
+```sql
+SELECT OBJECT_SCHEMA_NAME(object_id) + '.' + OBJECT_NAME(object_id) AS object_name
+FROM sys.sql_modules
+WHERE definition LIKE '%sp_MSforeachdb%';
+```
+
+**Expected output:** A set of CSV files and query results that give you a complete picture of your estate's migration readiness. Every database with ADR off and Optimized Locking desired is a ticket. Every principal with `VIEW SERVER STATE` is a ticket. Every usage of `sp_MSforeachdb` is a ticket.
+
+> **⚠️ WARNING:** `sp_MSforeachdb` is undocumented and unsupported. Do not run it against production instances to "test" it. Search for it in code and plan a replacement using a documented cursor-based approach or a community solution like `sp_foreachdb` from the First Responder Kit.
+
+---
+
+## 🧪 Lab 5B: Build Your Migration Readiness Scorecard
+
+**Objective:** Score each database on the five dimensions and assign it to a migration wave.
+
+**Step 1: Create the scorecard spreadsheet**
+
+Create columns for: Database Name, Size (GB), Compatibility Score (1-5), Dependency Score (1-5), Performance Sensitivity Score (1-5), Data Volatility Score (1-5), Compliance Score (1-5), Total Score, Assigned Wave.
+
+**Step 2: Populate with assessment data**
+
+Use the DMA report for compatibility scores. Use the dependency inventory for dependency scores. Use Query Store wait statistics for performance sensitivity. Use transaction log growth rate for data volatility. Use your compliance team's input for compliance scores.
+
+**Step 3: Sort and prioritize**
+
+Sort by Total Score descending. The highest-scoring databases are your Wave 1 pilots. The lowest-scoring databases are your Wave 4 challenges—or your candidates for a different platform decision.
+
+**Step 4: Review with stakeholders**
+
+The scorecard is not a solo exercise. Review it with the application owners and the business stakeholders. They will tell you things the data does not capture. A database that scores high on paper might have a business-critical dependency that the application owner knows about but the DBA does not.
+
+**Expected output:** A prioritized migration backlog that reflects both technical readiness and business context. This becomes the input to your project plan from Chapter 4.
+
+---
+
+## Chapter Summary
+
+Assessment is not a tool run. It is a forensic investigation. DMA and Azure Migrate give you the starting point. Query Store and dbatools give you the runtime and configuration reality. Manual dependency mapping gives you the application context that no tool can discover.
+
+The SQL Server 2025 assessment items that catch teams off guard are the permissions model change (`VIEW SERVER PERFORMANCE STATE`), the Optimized Locking prerequisites (ADR and RCSI), and the query processor features that change plan behavior (OPPO, PSP, CE Feedback). These are not in the standard DMA report. They are in this chapter for a reason.
+
+The scorecard is how you turn assessment into a plan. Five dimensions. A score from 1 to 5. A wave assignment. Review with stakeholders. Adjust. Then start migrating.
+
+**Next chapter:** We will go deep on performance baseline and capacity planning—the metrics you must capture before you move, the Azure SKU mapping that actually works, and the traps in translating on-premises IOPS to Azure disk throughput. This is where the migration stops being a compatibility exercise and becomes an engineering project.
+
+---
+
+## References and Source Notes
+
+- SQL Server 2025 Intelligent Query Processing features including OPPO, CE Feedback for expressions, DOP Feedback default-on, Query Store for readable secondaries default-on, and `ABORT_QUERY_EXECUTION` hint: Microsoft Learn, What's new in SQL Server 2025 .
+- SQL Server 2025 new permissions model (`VIEW SERVER PERFORMANCE STATE` replacing `VIEW SERVER STATE`): Microsoft Learn, What's new in SQL Server 2025 .
+- SQL Server 2025 vector functions and AI integration overview: Microsoft Learn, What's new in SQL Server 2025 ; Microsoft Learn training summary .
+- Azure SQL Managed Instance SQL Server 2025 update policy (GA March 2026) and multi-database link migration via Azure Arc: Microsoft Learn, Azure SQL Managed Instance release notes .
+- Change event streaming preview and AMQP deprecation timeline: Microsoft Learn, Azure SQL Managed Instance release notes .
+
+**Verification Needed:** The exact behavior of `sp_MSforeachdb` on Managed Instance and Azure SQL Database should be tested in a controlled environment before relying on any workaround. The permissions model change is documented for SQL Server 2025, but the specific impact on third-party monitoring tools varies by vendor. Verify with your tool vendors before cutover.
+
+---
+
