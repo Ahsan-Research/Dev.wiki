@@ -2157,6 +2157,229 @@ The technology will change. The discipline does not. Assessment, baseline, valid
 
 ---
 
-**The book is complete.**
+# Appendix A: SQL Server End-of-Support and Extended Security Update Timeline (2012–2029)
+
+This appendix is the reference chart for the deadlines that drive every migration decision in this book. Dates are based on Microsoft's Fixed Lifecycle Policy and the Extended Security Updates (ESU) program. All dates are in US Pacific Time unless otherwise noted.
+
+## The Timeline at a Glance
+
+| SQL Server Version | Mainstream Support Ended | Extended Support Ended (Free Security Updates Stop) | Final ESU Date (Paid Updates Stop) | Status as of November 2026 |
+|:---|:---|:---|:---|:---|
+| SQL Server 2012 | 11 July 2017 | 12 July 2022 | 8 July 2025 | **Ended.** No supported path. |
+| SQL Server 2014 | 9 July 2019 | 9 July 2024 | 12 July 2027 | **Out of support.** ESU available (Standard/Enterprise only). |
+| SQL Server 2016 | 13 July 2021 | 14 July 2026 | 17 July 2029 | **Out of support.** ESU available (Standard/Enterprise only). |
+| SQL Server 2017 | 11 October 2022 | 12 October 2027 | Not yet announced | **Extended support.** Security updates only. |
+| SQL Server 2019 | 28 February 2025 | 8 January 2030 | Not yet announced | **Extended support.** Security updates only. |
+| SQL Server 2022 | 11 January 2028 | 11 January 2033 | Not yet announced | **Mainstream support.** Fully supported. |
+| SQL Server 2025 | 6 January 2031 | 6 January 2036 | Not yet announced | **Mainstream support.** Current release. |
+
+**Sources:** Microsoft Lifecycle pages for each version, verified against the Extended Security Updates FAQ .
+
+## What Each Date Means
+
+**Mainstream Support Ended:** No new features, no non-security fixes, no design changes. Security updates continue.
+
+**Extended Support Ended (End of Support):** Free security updates stop. The product continues to run, but every new vulnerability discovered after this date remains unpatched unless you purchase ESU. This is the date that triggers compliance findings.
+
+**Final ESU Date:** Paid security updates stop. After this date, there is no legal, supported way to run the version. No patches. No Microsoft support. No compliance coverage.
+
+## ESU Program Details
+
+**Eligibility:** ESU is available only for SQL Server 2014 and SQL Server 2016, and only for Enterprise and Standard editions. Express, Web, and Developer editions are not eligible .
+
+**Coverage:** ESU provides security updates rated Critical by the Microsoft Security Response Center, if and when needed. It does not include non-security bug fixes, feature updates, or technical support .
+
+**Duration:** Up to three years after the end of extended support. For SQL Server 2016, ESU runs through 17 July 2029. For SQL Server 2014, ESU runs through 12 July 2027.
+
+**Pricing Structure:** For SQL Server 2016, ESU pricing escalates annually. Industry analysis indicates the structure is approximately 75% of license cost in Year 1, 150% in Year 2, and 300% in Year 3 . For SQL Server 2014, ESU is a flat annual fee of approximately three-quarters of the license price.
+
+**Azure Exception:** For SQL Server 2014, ESU is free on Azure virtual machines. For SQL Server 2016, there is no free Azure path; ESU must be purchased even on Azure VMs .
+
+**Billing Start Date for SQL Server 2016:** Billing starts at midnight UTC on 15 July 2026. If you subscribe after that date, billing starts on the day you subscribe and includes a one-time bill-back charge to 15 July 2026 .
+
+## Windows Server Deadlines
+
+The operating system lifecycle matters as much as the SQL Server lifecycle. A supported SQL Server running on an unsupported OS is still an unsupported system.
+
+| Windows Server Version | Extended Support Ended |
+|:---|:---|
+| Windows Server 2016 | 12 January 2027 |
+| Windows Server 2019 | 9 January 2029 |
+| Windows Server 2022 | 13 October 2031 (estimated) |
+
+**Source:** Microsoft Lifecycle for Windows Server.
+
+## The Practical Decision Rule
+
+If you are on SQL Server 2016: You are already out of support. ESU is your only compliance option. The ESU bridge closes in July 2029. Plan your migration to complete before that date, not on that date.
+
+If you are on SQL Server 2017: Extended support ends October 2027. You have less than a year from the publication of this book. Start now. Enterprise migrations take 12–18 months.
+
+If you are on SQL Server 2019: Extended support ends January 2030. You have time, but not unlimited time. Begin planning in 2027 or 2028.
+
+If you are on SQL Server 2022 or 2025: You are supported. No immediate action required. Monitor the lifecycle and plan for the next version.
+
+---
+
+# Appendix C: SQL Server 2025 Feature Availability by Platform
+
+This appendix is the reference table for which SQL Server 2025 features are available on which platform, and under what conditions. It is the quick-reference companion to Chapters 2 and 23.
+
+## The Platform Columns
+
+**On-Premises (SQL Server 2025):** A traditional installation on physical hardware or a VM you manage. You control the patch level, the OS, and the configuration.
+
+**Azure VM:** SQL Server 2025 running on an Azure Virtual Machine. You manage the guest OS and SQL Server, but Microsoft manages the host infrastructure.
+
+**Azure SQL Managed Instance:** The PaaS instance-scoped offering. Feature availability depends on the update policy.
+
+**Azure SQL Database:** The PaaS database-scoped offering. No instance-level features.
+
+**Fabric SQL Database:** The SaaS database in Microsoft Fabric. Built on Azure SQL Database.
+
+## Feature Availability Matrix
+
+| Feature | On-Premises | Azure VM | Managed Instance | Azure SQL Database | Fabric SQL |
+|:---|:---|:---|:---|:---|:---|
+| **Compatibility Level 170** | Yes | Yes | Yes (update policy dependent) | Yes | Yes |
+| **Optimized Locking (TID + LAQ)** | Yes (OFF by default) | Yes (OFF by default) | Yes (SQL 2025 policy; ON by default at 170) | Yes (ON) | Yes |
+| **OPPO (Optional Parameter Plan Optimization)** | Yes (requires 170) | Yes (requires 170) | Yes (requires 170) | Yes (requires 170) | Yes |
+| **PSP (Parameter Sensitive Plan)** | Yes (160+) | Yes (160+) | Yes (160+) | Yes (160+) | Yes |
+| **DOP Feedback** | Yes (ON by default at 170) | Yes (ON by default at 170) | Yes (SQL 2025 policy) | Yes | Yes |
+| **CE Feedback (expressions at 170)** | Yes | Yes | Yes | Yes | Yes |
+| **Memory Grant Feedback (percentile)** | Yes | Yes | Yes | Yes | Yes |
+| **ADR + tempdb PVS** | Yes | Yes | Yes | Yes (Hyperscale different) | Yes |
+| **VIEW SERVER PERFORMANCE STATE** | Yes | Yes | Yes | Yes (database-scoped) | Yes |
+| **Resource Governor (expanded editions)** | Yes | Yes | Yes | No | No |
+| **Native VECTOR Data Type** | Yes (preview, requires PREVIEW_FEATURES) | Yes (preview) | Preview (SQL 2025 policy) / GA (Always-up-to-date) | GA | GA |
+| **VECTOR_DISTANCE / VECTOR_SEARCH** | Yes (preview) | Yes (preview) | Preview / GA (policy dependent) | GA | GA |
+| **DiskANN Vector Indexes** | Yes (preview, requires PREVIEW_FEATURES) | Yes (preview) | Preview / GA (policy dependent) | GA | GA |
+| **AI_GENERATE_EMBEDDINGS** | Yes (requires external model) | Yes (requires external model) | Yes (requires external model) | Yes (requires external model) | Yes |
+| **ABORT_QUERY_EXECUTION hint** | Yes | Yes | Yes | Yes | Yes |
+| **Query Store for readable secondaries** | Yes (ON by default at 170) | Yes (ON by default at 170) | Yes | N/A (no readable secondaries) | N/A |
+| **SQL Agent** | Yes | Yes | Yes | **No** | **No** |
+| **Cross-database queries** | Yes | Yes | Yes | **No** (limited preview in Hyperscale) | **No** |
+| **Linked Servers** | Yes | Yes | Yes | **No** (Elastic Query only) | **No** |
+| **CLR** | Yes | Yes | Yes | **No** | **No** |
+| **SSIS/SSRS/SSAS** | Yes | Yes | **No** | **No** | **No** |
+| **Database Mail** | Yes | Yes | Yes | **No** | **No** |
+| **TDE** | Yes | Yes | Yes | Yes | Yes |
+| **Always Encrypted** | Yes | Yes | Yes | Yes | Yes |
+| **Microsoft Entra Authentication** | Yes (SQL 2025, via Arc) | Yes | Yes | Yes | Yes |
+| **Failover Groups** | No (use AGs) | No (use AGs) | Yes (1 per instance) | Yes (multiple) | No |
+| **Zone Redundancy** | N/A | N/A (availability zones) | Yes | Yes | Yes |
+
+## Managed Instance Update Policy Feature Gates
+
+The SQL Server 2025 update policy on Managed Instance gates specific features. This table summarizes which features require which policy, based on Microsoft documentation .
+
+| Feature | SQL Server 2025 Policy | Always-Up-to-Date Policy |
+|:---|:---|:---|
+| Optimized Locking | **Yes** | Yes |
+| DOP Feedback | **Yes** | Yes |
+| JSON Data Type | **Yes** | Yes |
+| Regular Expressions | **Yes** | Yes |
+| Automatic Backup Immutability | **Yes** | Yes |
+| Change Event Streaming (Preview) | **Yes** | Yes |
+| Restore to SQL Server 2025 | **Yes** | **No** |
+| Link with Bidirectional Failover (SQL 2025) | **Yes** | **No** |
+| Vector Data Type | Preview | **GA** |
+| Vector Functions | Preview | **GA** |
+| Vector Indexes | Preview | **GA** |
+| VECTOR_SEARCH | Preview | **GA** |
+
+**The tradeoff:** SQL Server 2025 policy gives you compatibility with on-premises SQL Server 2025 and the ability to fail back. Always-up-to-date gives you the latest vector features as GA. You cannot have both. Choose based on your primary requirement: failback compatibility or vector feature maturity.
+
+## Key Differences That Affect Migration Planning
+
+**Optimized Locking default state:** OFF on-premises and on Azure VMs. ON in Azure SQL Database. Managed Instance depends on update policy. You must explicitly enable it on IaaS platforms.
+
+**Vector features:** Preview on SQL Server 2025 and SQL Server 2025-policy Managed Instance. GA on Azure SQL Database and Always-up-to-date Managed Instance. Do not assume preview features are production-ready without validation.
+
+**Instance-level features:** SQL Agent, cross-database queries, linked servers, and CLR are available on Managed Instance and IaaS platforms. They are not available on Azure SQL Database or Fabric SQL. This is the primary decision point for destination selection (see Chapter 3).
+
+**Permissions model:** The `VIEW SERVER PERFORMANCE STATE` / `VIEW DATABASE PERFORMANCE STATE` replacement for `VIEW SERVER STATE` applies across all platforms running SQL Server 2025 engine. Scripts must be updated regardless of platform.
+
+---
+
+# Glossary of Azure and SQL Server Migration Terms
+
+This glossary defines the core terms used throughout this book. Definitions are written for the migration practitioner, not the academic. Where a term has a specific meaning in the context of this book, that meaning is noted.
+
+**Accelerated Database Recovery (ADR):** A SQL Server feature that dramatically reduces database recovery time after a crash or failover by using a persistent version store. Required for Optimized Locking. Moves version store from tempdb to the user database.
+
+**Azure Arc:** A control plane that projects on-premises and multi-cloud resources into Azure Resource Manager. For SQL Server, Arc enables Azure Policy, Defender for SQL, and Azure Monitor for instances that remain outside Azure.
+
+**Azure Database Migration Service (DMS):** A managed orchestration service for migrating databases to Azure. Uses existing backups. Supports offline and online migration to Managed Instance and Azure VMs. Does not support online migration to Azure SQL Database in the portal version.
+
+**Azure Hybrid Benefit (AHB):** A licensing benefit that allows existing SQL Server licenses with Software Assurance to be applied to Azure SQL Database, Managed Instance, or Azure VMs, reducing compute costs. Must be explicitly enabled. Does not apply to the DTU purchasing model.
+
+**Azure SQL Database:** A database-scoped PaaS offering. No instance-level features (SQL Agent, cross-database queries, linked servers, CLR). Supports serverless, elastic pools, and Hyperscale.
+
+**Azure SQL Managed Instance (MI):** An instance-scoped PaaS offering with near-full SQL Server compatibility. Supports SQL Agent, cross-database queries, linked servers, and CLR. Requires VNet injection. Uses a dedicated subnet.
+
+**Business Critical tier:** The higher-performance service tier for Azure SQL Database and Managed Instance. Uses local SSD storage with 1–2ms latency. Includes built-in high availability with multiple replicas. Approximately 2.7 times the cost of General Purpose.
+
+**Compatibility Level:** A per-database setting that controls query optimizer behavior. SQL Server 2025 introduces level 170, which enables Optimized Locking, OPPO, and expression-level CE feedback. Staged upgrades (130 → 160 → 170) are recommended to isolate regressions.
+
+**Cutover:** The point during migration when the application is switched from the source to the target. The write freeze, final synchronization, go/no-go decision, connection string update, and smoke test are the core steps.
+
+**Data Migration Assistant (DMA):** A Microsoft tool that assesses SQL Server databases for compatibility with target platforms. Identifies deprecated syntax, unsupported features, and some behavioral changes. Does not catch application-level dependencies or the permissions model change.
+
+**DiskANN:** The vector index type used by SQL Server 2025 and Azure SQL for approximate nearest neighbor search. Requires the latest vector index version for iterative filtering. Minimum 100 rows for index creation.
+
+**Distributed Availability Group (DAG):** A construct that spans two separate availability groups, enabling cross-cluster or cross-cloud replication. Used for zero-downtime migration. Requires WSFC on both sides and matching instance names for automatic seeding.
+
+**Extended Events:** The replacement for SQL Server Profiler. Lighter weight, scriptable, and works across all SQL Server platforms. The `system_health` session is the default starting point.
+
+**Extended Security Updates (ESU):** A paid program that provides Critical-rated security updates for SQL Server 2014 and 2016 after end of support. Limited to three years. Escalating annual cost. No non-security fixes. No technical support.
+
+**Failover Group:** An Azure SQL feature that replicates databases to a secondary region and provides a stable listener endpoint. The application connects to the listener, not the instance. Supports automatic or manual failover.
+
+**General Purpose tier:** The default service tier for Azure SQL Database and Managed Instance. Uses remote storage with 5–10ms latency. Suitable for most workloads but not latency-sensitive OLTP.
+
+**Infrastructure as Code (IaC):** The practice of defining and deploying infrastructure through code (Bicep, ARM, Terraform) rather than manual portal configuration. Enables reproducibility, consistency, and auditability.
+
+**Log Replay Service (LRS):** A continuous sync migration method for Azure SQL Managed Instance. Uploads backups to Azure Blob Storage and restores them continuously. The database is in `NORECOVERY` state until cutover. Cutover is irreversible.
+
+**Managed Instance Link:** A managed distributed availability group between SQL Server and Azure SQL Managed Instance. Provides continuous replication and controlled failover. SQL Server 2025 policy enables bidirectional failover and restore to SQL Server 2025.
+
+**Migration Readiness Assessment:** The evaluation of a database's compatibility, dependencies, and performance characteristics before migration. Uses DMA, Query Store, and manual dependency mapping. Produces a scorecard that determines the migration wave.
+
+**OPPO (Optional Parameter Plan Optimization):** A SQL Server 2025 feature that generates separate plans for queries with `WHERE col = @p OR @p IS NULL` patterns. Requires compatibility level 170. On by default at 170.
+
+**Optimized Locking:** A SQL Server 2025 feature that uses Transaction ID (TID) locks instead of per-row locks, reducing lock memory and escalation. Requires ADR. Full Lock After Qualification (LAQ) benefit requires RCSI. OFF by default on-premises, ON in Azure SQL Database.
+
+**Parameter Sensitive Plan (PSP):** A feature that generates multiple plans for queries with skewed parameter cardinality. Available since SQL Server 2022. More aggressive at compatibility level 170.
+
+**Premium SSD v2:** An Azure managed disk type that allows independent configuration of capacity, IOPS, and throughput. The recommended storage for SQL Server data and log files on Azure VMs.
+
+**Query Store:** A SQL Server feature that captures query execution history, plans, and runtime statistics. Essential for detecting plan regressions after migration. Also stores feedback corrections for DOP, CE, and memory grant features.
+
+**RCSI (Read Committed Snapshot Isolation):** A database setting that uses row versioning to avoid read/write blocking. Required for the full LAQ benefit of Optimized Locking. Moves version store to the user database when ADR is enabled.
+
+**RPO (Recovery Point Objective):** The maximum acceptable amount of data loss measured in time. Zero RPO means no data loss is acceptable. Determines whether backup/restore or a continuous replication method is required.
+
+**RTO (Recovery Time Objective):** The maximum acceptable time to restore service after a failure. Determines the choice of high availability and disaster recovery configuration.
+
+**Serverless (Azure SQL Database):** A compute tier that auto-scales and auto-pauses based on workload. Cost-effective for intermittent workloads. Not suitable for latency-sensitive checkout processes due to cold-start latency.
+
+**SQL Server 2025 Update Policy:** A configuration on Azure SQL Managed Instance that aligns the database format with SQL Server 2025. Enables Optimized Locking, DOP Feedback, JSON, and regular expressions. Required for restore to SQL Server 2025 and bidirectional link failover. Vector features are preview under this policy.
+
+**TDE (Transparent Data Encryption):** Encryption at rest for SQL Server databases. Required for many compliance frameworks. The certificate must be migrated separately when moving between instances.
+
+**Transactional Replication:** A data distribution technology that can be used for migration. Replicates changes from a publisher to a subscriber. Requires primary keys on all replicated tables. Does not replicate foreign keys, indexes, or permissions.
+
+**Vector (Data Type):** A native data type in SQL Server 2025 for storing embeddings. Used with `VECTOR_DISTANCE` (exact search) and `VECTOR_SEARCH` (approximate search with DiskANN index).
+
+**VIEW SERVER PERFORMANCE STATE:** The new permission in SQL Server 2025 that replaces `VIEW SERVER STATE` for performance telemetry access. Scoped to performance data only. Scripts that use the old permission must be updated.
+
+**VNet Injection:** The deployment model for Azure SQL Managed Instance. The instance is deployed into a dedicated subnet in your virtual network. The subnet cannot be shared with other resources and cannot be resized after deployment.
+
+**Write Freeze:** The period during cutover when the application is prevented from writing to the source database. The write freeze is the only downtime in a well-executed online migration.
+
+---
+
+
 
 
