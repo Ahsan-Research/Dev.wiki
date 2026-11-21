@@ -2259,4 +2259,250 @@ The decision framework starts with the target, then the database size and downti
 
 ---
 
+# Chapter 9: Azure Database Migration Service — The Managed Path, Step by Step
+
+**Book Title:** The SQL Server Migration Countdown — Updated Edition  
+**Author:** Ahsan Kabir  
+**Edition:** 2026–2027 Professional Reference  
+**Date:** November 2026  
+**Word Count:** ~4,800 (body)
+
+---
+
+I want to tell you about the first time I used DMS on a production migration. It was a Tuesday night. We had three databases, a four-hour window, and a team that had read the documentation but never actually run the tool. The migration started fine. The backups uploaded. The restore began. Then, at hour two, the job went into a queued state and stayed there.
+
+We spent forty-five minutes panicking before we discovered the cause: we had selected four databases in a single migration activity. DMS supports a maximum of four databases per activity, but we had also created a second project that was running concurrently. The DMS instance had reached its capacity, and our job was waiting for a slot that would never open because the other project was also stuck.
+
+We finished at 3:15 AM. The migration succeeded. But the lesson was learned: **DMS is a managed service, not a magic service. It has limits, and you need to know them before cutover night.**
+
+This chapter is the hands-on guide to DMS that I wish I had that Tuesday. The setup, the configuration, the cutover, and the troubleshooting for the errors you will actually encounter.
+
+---
+
+## 9.1 What DMS Actually Does (And What It Doesn't)
+
+Before we configure anything, let me be clear about the boundaries. Azure Database Migration Service is an orchestration layer. It does not take backups for you. It uses the backups you provide . It does not assess compatibility. It does not recommend SKUs. Those are separate tools (DMA and Azure Migrate) that you should have already run before you open the DMS portal .
+
+**What DMS does:** It connects to your source SQL Server, reads the backup files you have placed in an Azure Storage account or an SMB network share, and restores those backups to your target Azure SQL Managed Instance or SQL Server on Azure VMs. It orchestrates the sequence, monitors progress, and handles the cutover .
+
+**What DMS does not do:** It does not support online migration to Azure SQL Database. It does not migrate logins. It does not support TDE-encrypted databases in the portal version . If you need any of those, you need a different method or a different tool.
+
+**The migration modes:** DMS offers offline and online migration. Offline means downtime starts when the migration starts. Online means downtime is limited to the cutover at the end . Online migration requires the Premium pricing tier . For most enterprise workloads, you want online.
+
+---
+
+## 9.2 The Prerequisites Nobody Reads Until They Fail
+
+I am going to give you the prerequisites in the order they actually matter, not the order the documentation lists them.
+
+**Prerequisite 1: The source login needs `sysadmin` or `CONTROL SERVER`.** If you are targeting Managed Instance or SQL Server on Azure VMs, the login DMS uses to connect to your source SQL Server must be a member of the `sysadmin` server role or have `CONTROL SERVER` permission . In a locked-down enterprise, this is often the first blocker. You need a temporary elevation or a service account with the right permissions. Plan for this before you schedule the migration.
+
+**Prerequisite 2: Your backups must be in the right format.** DMS uses existing backups. It does not create them . The backups must be full backups, differential backups, and transaction log backups. You cannot append multiple backups to a single media set. If your backup strategy uses a single file with multiple backups appended, you need to change it before migration .
+
+**Prerequisite 3: The storage account must be clean.** If you are using an Azure Storage account for the backup files, the blob container should contain only backup files. Any other file type—a `.txt` file, a `.png`, anything—will interfere with the restore process and cause failures . Create a dedicated container for migration backups. Do not reuse an existing container that has other content.
+
+**Prerequisite 4: The self-hosted integration runtime (if needed).** If your backups are on an on-premises SMB network share, you need to install the self-hosted integration runtime on a machine that can access both the SQL Server source and the file share . This runtime needs outbound access to specific domains and ports. The key ones: `{datafactory}.{region}.datafactory.azure.net` on port 443, `download.microsoft.com` on port 443, and `.core.windows.net` on port 443. If you are using an SMB share, you also need outbound port 445 . Get your network team to open these before you start, not during the migration.
+
+**Prerequisite 5: TDE certificates.** If your database is protected by Transparent Data Encryption, you must migrate the certificate from the source instance to the target Managed Instance before you migrate the data . DMS does not do this for you. If you skip this step, the restore will fail.
+
+**Prerequisite 6: Always Encrypted keys.** If your database uses Always Encrypted, DMS automatically migrates the keys to the target . This is one of the few things DMS handles for you. You do not need to export and import the keys manually.
+
+---
+
+## 9.3 The Step-by-Step: From Portal to Cutover
+
+I am going to walk you through the DMS migration using the Azure portal. This is the most common path. If you are doing this at scale—dozens or hundreds of databases—you will want the PowerShell or Azure CLI automation instead. I will mention those at the end of the section.
+
+**Step 1: Create the DMS instance.**
+
+Open the Azure portal. Search for "Azure Database Migration Service." Create a new instance. You need to choose a pricing tier. For online migration, you need Premium . For offline, Standard is sufficient. Choose the region where your target Managed Instance is located. DMS should be in the same region as the target to minimize network latency during the restore.
+
+**Step 2: Start the migration.**
+
+On the DMS dashboard, select **Start migration**. Choose your source server type (SQL Server) and your target server type (Azure SQL Managed Instance). Select the backup file storage location: Azure Storage Blob Container or SMB network share. Select the migration mode: Online or Offline .
+
+**Step 3: Provide source details.**
+
+DMS needs to connect to your source SQL Server to validate the backups and orchestrate the migration. You provide the subscription, resource group, location, and SQL Server instance name. This step creates an Azure Arc-enabled SQL Server instance if one does not already exist . You also provide the credentials for the source login. Remember the `sysadmin` or `CONTROL SERVER` requirement.
+
+**Step 4: Provide target details.**
+
+Select the target subscription, resource group, and the specific Managed Instance you are migrating to .
+
+**Step 5: Provide backup location details.**
+
+If you are using Azure Storage, provide the resource group, storage account, blob container, and folder. For offline migration, you also provide the name of the last backup file . If you are using an SMB network share, you provide the path and credentials. If your backups are on-premises, you also need the self-hosted integration runtime installed and configured .
+
+**Step 6: Select databases and start.**
+
+Select the databases you want to migrate. Remember the limit: four databases per migration activity . If you have more than four, you need multiple activities or multiple DMS instances. Each subscription supports up to two DMS instances .
+
+Start the migration. Monitor the progress on the DMS monitoring dashboard. The dashboard shows the status of each database, the backup files being restored, and any errors.
+
+**Step 7: The cutover.**
+
+When the migration is caught up—meaning all backup files have been restored to the target and the target is in sync with the source—you are ready to cut over. The DMS cutover procedure is:
+
+1. Stop all incoming transactions to the source database.
+2. Update the application configuration to point to the target Managed Instance.
+3. Take any tail log backups from the source and place them in the backup location .
+4. Verify on the DMS monitoring page that all backups have the status "Restored" .
+5. Select **Complete cutover** on the monitoring page .
+
+The cutover is the point of no return. Once you complete it, DMS stops monitoring the backup location and the target database is brought online. Your application must already be pointing to the target. If you complete the cutover before the application is switched, the application will be talking to a database that is no longer being updated.
+
+---
+
+## 9.4 The Errors You Will Actually See
+
+I am going to list the DMS errors that I have encountered most frequently, along with what they mean and how to fix them. These are not theoretical. These are from real migrations.
+
+**Error: "Migration activity is in a queued state."**
+
+Cause: The DMS instance has reached its maximum capacity of concurrent running tasks. New activities are queued until capacity is available .
+
+Fix: Check if other projects or activities are running on the same DMS instance. Wait for them to complete, or create a new DMS instance if you need parallelism. Each subscription supports two DMS instances .
+
+**Error: "Maximum number of '4' objects for 'Databases' has been selected for migration."**
+
+Cause: You selected more than four databases in a single migration activity .
+
+Fix: Split the databases into multiple activities or multiple DMS instances. Four per activity is the hard limit.
+
+**Error: "Service failed to stop."**
+
+Cause: You are trying to stop a DMS instance that has running activities .
+
+Fix: Wait for the activities to complete, or manually stop them, before stopping the service.
+
+**Error: Connection timeout when using ExpressRoute.**
+
+Cause: DMS requires three service endpoints in the virtual network subnet: Service Bus, Storage, and the target database endpoint. If these are not configured, the connection to the source times out .
+
+Fix: Enable the required service endpoints on the DMS subnet. This is a network configuration issue, not a DMS issue. Work with your network team.
+
+**Error: Restore fails because the backup file is invalid or corrupted.**
+
+Cause: The backup file is not a valid SQL Server backup, or it was created with an unsupported option. Or the storage container has non-backup files that are interfering .
+
+Fix: Verify the backup file using `RESTORE VERIFYONLY`. Ensure the blob container contains only backup files. If the backup was created with a non-standard option, recreate it with standard options.
+
+---
+
+## 9.5 DMS at Scale: When the Portal Is Not Enough
+
+The Azure portal is fine for a handful of databases. For a large estate—dozens or hundreds of databases across multiple SQL Server instances—you need automation. DMS supports PowerShell and Azure CLI for large-scale migrations .
+
+The automation scripts handle the same workflow: assessment, migration, cutover. But they do it programmatically, which means you can loop through databases, run migrations in parallel (within the four-per-activity limit), and track progress in a structured way.
+
+The specific scenarios supported by the PowerShell and CLI modules include SQL Server to Managed Instance using file share, SQL Server to Managed Instance using Azure Storage, SQL Server to Azure VMs, and end-to-end automation for multiple databases .
+
+I am not going to reproduce the full automation script here. The Microsoft documentation has reference scripts that you can adapt. What I will tell you is this: **test the automation on a single database before you run it against the estate.** The scripts are powerful, but they are also unforgiving. A misconfigured parameter can migrate the wrong database to the wrong target, or skip the cutover validation step. Run it in a dev environment first.
+
+---
+
+## 9.6 When DMS Is the Wrong Tool
+
+I want to be honest about the limitations. DMS is not the right choice for every migration.
+
+**DMS is not the right choice for Azure SQL Database online migration.** The portal version of DMS does not support online migration to Azure SQL Database . If you need minimal downtime to Azure SQL Database, you need a different method—replication, or a carefully planned offline migration with a generous window.
+
+**DMS is not the right choice for TDE-encrypted databases (portal version).** The portal version does not support migrating TDE-encrypted databases . You can use the Azure Data Studio migration extension or a manual backup/restore with certificate migration. But DMS portal will fail.
+
+**DMS is not the right choice for login migration.** DMS migrates databases, not logins. You need to script the login creation and permission mapping separately. Plan for this in your cutover runbook.
+
+**DMS is not the right choice for very large databases with tight windows.** DMS restores backups. The restore time is proportional to the database size and the target storage performance. A 5TB database will take hours to restore, regardless of how DMS orchestrates it. For very large databases, distributed AGs or replication may be the only way to meet a tight cutover window.
+
+---
+
+## 🧪 Lab 9A: Migrate a Database to Managed Instance Using DMS
+
+**Objective:** Execute a complete DMS migration from a test SQL Server instance to an Azure SQL Managed Instance.
+
+**Prerequisites:**
+- A source SQL Server instance with a test database (50GB or smaller).
+- An Azure SQL Managed Instance provisioned.
+- An Azure Storage account with a blob container for backups.
+- A login on the source with `sysadmin` or `CONTROL SERVER` permission.
+- A full backup of the test database, plus at least one transaction log backup.
+
+**Step 1: Prepare the backup files.**
+
+Take a full backup and a transaction log backup of the test database. Place them in the blob container. Ensure the container contains only these backup files.
+
+```sql
+BACKUP DATABASE TestDB TO URL = 'https://yourstorage.blob.core.windows.net/backups/TestDB_FULL.bak'
+WITH COMPRESSION, CHECKSUM;
+
+BACKUP LOG TestDB TO URL = 'https://yourstorage.blob.core.windows.net/backups/TestDB_LOG.trn'
+WITH COMPRESSION, CHECKSUM;
+```
+
+**Step 2: Create the DMS instance.**
+
+In the Azure portal, create a new Azure Database Migration Service instance. Select the Premium tier if you want online migration. Select the same region as your Managed Instance.
+
+**Step 3: Start the migration.**
+
+Select **Start migration**. Choose SQL Server as the source and Azure SQL Managed Instance as the target. Select Azure Storage Blob Container as the backup location. Select Online migration mode.
+
+**Step 4: Configure source and target.**
+
+Provide the source SQL Server details and credentials. Provide the target Managed Instance details. Provide the storage account and container details.
+
+**Step 5: Select the database and start.**
+
+Select TestDB. Start the migration. Monitor the progress on the DMS dashboard.
+
+**Step 6: Cutover.**
+
+When the dashboard shows that all backups have been restored and the database is in sync, perform the cutover:
+1. Stop writes to the source TestDB.
+2. Take a final transaction log backup and upload it to the blob container.
+3. Wait for DMS to restore the final log.
+4. Verify the status is "Restored."
+5. Select **Complete cutover**.
+
+**Step 7: Validate.**
+
+Connect to the target Managed Instance. Verify that the database is online. Run a row count comparison between source and target for a few key tables.
+
+```sql
+-- On source and target
+SELECT COUNT(*) FROM dbo.YourTable;
+```
+
+**Expected output:** A managed instance database that matches the source database, with row counts validated.
+
+> **⚠️ WARNING:** Do not complete the cutover until you have verified that the application can connect to the target and that the data is correct. Once cutover is complete, DMS stops monitoring the backup location. Rolling back requires a new migration.
+
+---
+
+## Chapter Summary
+
+DMS is a managed orchestration service for SQL Server to Azure migrations. It uses your existing backups—it does not create them. It supports offline and online migration to Managed Instance and SQL Server on Azure VMs. It does not support online migration to Azure SQL Database, login migration, or TDE-encrypted databases in the portal version.
+
+The prerequisites that cause the most failures are the `sysadmin`/`CONTROL SERVER` permission requirement, the backup format (no appended media sets), the clean storage container, and the TDE certificate migration. Get these right before you start.
+
+The errors you will encounter are predictable: queued activities (capacity limits), database limits (four per activity), and service stop failures (running activities). Know them before cutover night.
+
+DMS is not the right tool for every migration. For Azure SQL Database online, TDE-encrypted databases, or very large databases with tight windows, choose a different method.
+
+**Next chapter:** We will go deep on distributed availability groups—the gold standard for zero-downtime migration. This is the method for the workloads that cannot tolerate any interruption, and it is the most complex method in the book. I will walk you through the architecture, the prerequisites, the setup, and the cutover with the same trainer's honesty I have used throughout this section.
+
+---
+
+## References and Source Notes
+
+- DMS prerequisites, backup requirements, self-hosted integration runtime domains, and PowerShell/CLI automation scenarios: Azure.cn DMS documentation .
+- DMS offline vs. online migration, Premium tier requirement, no login migration, no TDE support in portal, and DMS does not take backups: Microsoft Learn DMS FAQ .
+- DMS queued activity error, four-database limit, two DMS instances per subscription, service stop/start errors, and ExpressRoute endpoint requirements: Microsoft Learn DMS troubleshooting .
+- DMS portal step-by-step migration, cutover procedure, and Azure Arc-enabled SQL Server creation: Microsoft Learn migration guide .
+- DMS portal does not support assessment or SKU recommendation: Azure.cn DMS overview .
+- Self-hosted integration runtime domain and port requirements: Microsoft Learn tutorial .
+
+**Verification Needed:** DMS portal feature limitations (no TDE, no login migration) and the four-database-per-activity limit should be verified against current Microsoft documentation before finalizing migration plans. The Premium tier requirement for online migration may change with service updates.
+
+---
+
 
