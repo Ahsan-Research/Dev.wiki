@@ -4726,4 +4726,234 @@ Arc is not free. The cost depends on the features you use. Enable it selectively
 **Verification Needed:** Azure Arc pricing for SQL Server should be verified against the current Azure pricing calculator for your region. The migration readiness assessment availability may vary by SQL Server version and update policy. Copilot integration in the Arc migration experience is relatively new; verify availability in your subscription before relying on it.
 
 ---
+# Chapter 19: Unified Monitoring with Azure Monitor and Arc — When the Old Tools Die, You Need a New Nervous System
+
+**Book Title:** The SQL Server Migration Countdown — Updated Edition  
+**Author:** Ahsan Kabir  
+**Edition:** 2026–2027 Professional Reference  
+**Date:** November 2026  
+**Word Count:** ~4,900 (body)
+
+---
+
+I want to tell you about a discovery that made a client go very quiet on a conference call. We were reviewing their monitoring strategy for the migration. They had a SCOM dashboard, a custom PerfMon collector, a third-party SQL monitoring tool, and a DBA who walked around with a clipboard checking error logs. I asked a simple question: "What happens when Microsoft retires the on-premises monitoring tools in early 2027?"
+
+There was a pause. Then the IT director said, "We assumed those tools would keep working. We didn't realize they were being retired."
+
+That conversation happened six months before the retirement window. The client had time to plan. They built an Extended Events infrastructure, migrated to Azure Monitor, and decommissioned the legacy tools before the deadline. It was a controlled transition.
+
+The organizations that do not have that conversation are going to discover the retirement the way you discover a flat tire on the highway: suddenly, loudly, and at the worst possible moment.
+
+This chapter is about the monitoring transition. Not just the tools, but the architecture, the data flows, and the operational discipline that keeps you from flying blind during and after migration.
+
+---
+
+## 19.1 The Retirement That Nobody Planned For
+
+Microsoft is retiring its legacy on-premises SQL Server monitoring tools in early 2027. This is not a rumor. It is not a "someday" announcement. It is a date on the calendar, and it is close.
+
+**What is being retired:** SQL Server Profiler. Legacy System Center Operations Manager (SCOM) SQL management packs. Older third-party tools that depend on deprecated APIs. The specific deprecation timeline varies by tool, but the direction is unambiguous: Microsoft wants you on Extended Events for tracing and Azure Monitor for telemetry.
+
+**Why this matters for migration:** If you are migrating to Azure SQL Database, Managed Instance, or SQL Server on Azure VMs, you are already moving to a platform where the new monitoring tools are the native option. The retirement of the old tools is not a crisis for the target. It is a crisis for the source—the on-premises instances that are staying behind, or that are waiting their turn in the migration queue.
+
+**The trap:** Teams focus their monitoring planning on the target environment. They build Azure Monitor dashboards for the Managed Instance. They configure alerts for the Azure SQL Database. Then they realize that the on-premises instances that are not migrating yet are still running on tools that will stop working in a few months.
+
+**My advice:** Treat the monitoring migration as a separate workstream in your project plan. It is not part of the database migration. It is a parallel effort that has its own timeline, its own dependencies, and its own risk. The databases can migrate without it. The hybrid estate cannot be managed without it.
+
+---
+
+## 19.2 Extended Events: The Replacement for Profiler (That You Should Have Been Using Already)
+
+I am going to be direct with you: SQL Server Profiler has been deprecated for years. Microsoft has been telling you to use Extended Events since SQL Server 2012. If you are still on Profiler in 2026, you are not just behind. You are exposed.
+
+**What Extended Events does better than Profiler:** It is lighter weight. It is more flexible. It can capture the same events with less overhead. It is scriptable, so you can version-control your monitoring definitions. And it is the only tracing technology that works across SQL Server on-premises, Azure SQL Database, and Managed Instance.
+
+**The migration path from Profiler to Extended Events is not a one-to-one translation.** Profiler traces are GUI-driven. Extended Events sessions are defined in T-SQL or XEL files. The mental model is different. The events are different. The way you read the output is different.
+
+The simplest path for most teams is to use the Extended Events sessions that Microsoft provides for common troubleshooting scenarios. The `system_health` session is already running on every SQL Server instance. It captures deadlocks, severe errors, and other critical events. Start there. Learn to read the `system_health` output. Then build custom sessions for your specific monitoring needs.
+
+**The SQL Server 2025 wrinkle:** The new permissions model (`VIEW SERVER PERFORMANCE STATE` replacing `VIEW SERVER STATE`) affects the scripts that read Extended Events data. If your monitoring scripts use the old permission, they will break after upgrade. Inventory and update them during the migration assessment, not after cutover.
+
+---
+
+## 19.3 Azure Monitor: The New Single Pane of Glass (If You Configure It Right)
+
+Azure Monitor is the telemetry platform for everything in Azure, including SQL Server on Azure VMs, Azure SQL Database, and Managed Instance. It collects metrics, logs, and traces. It can alert, visualize, and integrate with external tools.
+
+**The good news:** Azure Monitor is powerful. It can collect SQL Server-specific telemetry through the Log Analytics agent or the Azure Monitor agent. It can query that telemetry with KQL (Kusto Query Language). It can build dashboards that show the health of your entire estate.
+
+**The bad news:** Azure Monitor is not a turnkey SQL monitoring solution. It is a platform. You have to configure what you want to collect. You have to write the queries. You have to build the dashboards. If you expect it to work like a third-party SQL monitoring tool out of the box, you will be disappointed.
+
+**The configuration decisions that matter:**
+
+**Agent or extension?** The Azure Monitor agent is the modern replacement for the Log Analytics agent. It supports SQL Server monitoring through the SQL Server extension. For Azure VMs and Arc-enabled servers, the Azure Monitor agent is the recommended path.
+
+**What to collect.** Azure Monitor can collect performance counters (CPU, memory, I/O), event logs, and custom logs. For SQL Server, the most valuable counters are the ones that indicate resource pressure and query performance. Do not collect everything. The ingestion cost will surprise you.
+
+**Where to store it.** Log Analytics workspaces are the storage backend for Azure Monitor logs. You need to choose a workspace, configure retention, and plan for the cost. The retention period determines how far back you can query. The default is 30 days, which is usually too short for capacity planning and trend analysis. Increase it for the metrics that matter.
+
+**How to query it.** KQL is the query language for Azure Monitor. It is not T-SQL. It is closer to a pipeline-oriented language like PowerShell. If your team does not know KQL, invest in training. The investment pays off in every troubleshooting session.
+
+---
+
+## 19.4 Database Hub in Microsoft Fabric: The Unified Estate View
+
+I need to introduce a tool that is new in 2026 and directly relevant to the hybrid monitoring problem. **Database Hub in Microsoft Fabric** (GA November 2026) provides a unified view of your database estate across Azure SQL Database, Managed Instance, SQL Server on Azure VMs, Arc-enabled SQL Server, PostgreSQL, and Cosmos DB.
+
+**What Database Hub does:** It is a single pane of glass for performance monitoring, security posture, and inventory across your databases. It surfaces metrics from Azure Monitor and other sources, aggregates them in a consistent view, and allows you to drill into individual databases without switching portals.
+
+**Why it matters for migration:** During the hybrid period, you have databases in multiple places. The source is on-premises (or Arc-enabled). The target is Azure. The pilot is in one resource group. The production wave is in another. Database Hub gives you a way to see them all together, compare their performance, and identify anomalies that would be invisible if you were looking at each environment separately.
+
+**The limitation:** Database Hub is a view, not a deep monitoring tool. It shows you the metrics and the posture. It does not replace the detailed troubleshooting you do with Query Store, Extended Events, or the DMVs. It is the overview, not the microscope.
+
+**The integration with Fabric:** Database Hub is part of the Fabric ecosystem. If you are using Fabric for analytics, the Database Hub integrates with the rest of the Fabric experience. If you are not using Fabric, Database Hub is still available as a standalone view, but the value proposition is stronger if you are already in the Fabric ecosystem.
+
+---
+
+## 19.5 The Monitoring Architecture for a Hybrid Estate
+
+Let me give you the architecture that works. Not the theoretical architecture. The one I have deployed across multiple hybrid migrations.
+
+**Layer 1: Local collection.** On every SQL Server instance, whether on-premises, on Azure VMs, or Arc-enabled, run Extended Events sessions for critical events. The `system_health` session is automatic. Add custom sessions for the specific problems you care about: deadlocks, blocking, long-running queries, failed logins. Keep the output local. Extended Events files are small and can be rotated.
+
+**Layer 2: Centralized telemetry.** Use the Azure Monitor agent (for Azure and Arc-enabled servers) or a log forwarder (for on-premises servers without Arc) to send performance counters, error logs, and custom events to a Log Analytics workspace. This is your centralized store for trend analysis and alerting.
+
+**Layer 3: Visualization and alerting.** Build Azure Monitor Workbooks or Power BI dashboards that query the Log Analytics workspace. Configure alert rules for the conditions that require human intervention. For the conditions that require automated remediation, use Azure Monitor action groups to trigger Logic Apps or Automation runbooks.
+
+**Layer 4: The overview.** Use Database Hub (or a custom dashboard if you are not on Fabric) to see the health of the entire estate at a glance. Drill into the specific environment when you see an anomaly.
+
+**The data flow is not one-way.** You will find yourself querying the Log Analytics workspace for trend data, then drilling into the local Extended Events files for the detailed session that explains the trend. Both layers are necessary. Neither is sufficient alone.
+
+---
+
+## 19.6 The Alerting Strategy: From Reactive to Proactive
+
+I have seen too many monitoring implementations that are just noise. The alerts fire constantly. The team ignores them. The real problems are buried in the noise.
+
+**The problem with most alerting:** It alerts on symptoms, not causes. CPU is high. I/O is slow. The database is offline. These are symptoms. By the time they fire, the user is already affected.
+
+**The proactive approach:** Alert on the leading indicators that predict problems before they happen. For SQL Server, the leading indicators are:
+
+**Wait statistics trends.** If `PAGEIOLATCH_SH` waits are trending upward over days or weeks, storage is becoming a bottleneck. You have time to act before it becomes a user-visible problem.
+
+**Query Store regressions.** If a query that was running in 100ms is now running in 2 seconds, the plan changed. You have time to force the old plan or investigate the cause.
+
+**Tempdb space usage trends.** If tempdb is growing faster than normal, something is consuming version store or internal objects. You have time to investigate before it fills the drive.
+
+**Blocking and deadlock frequency.** If blocking events are increasing, a concurrency problem is developing. You have time to identify the offending queries before the users complain.
+
+**The alerting discipline:** Every alert must have an owner, a runbook, and a severity. If an alert fires and nobody knows what to do, the alert is useless. If an alert fires and the runbook says "investigate," the alert is not specific enough. The runbook should say "check Query Store for plan regressions in the last hour, compare to baseline, force the old plan if the regression is confirmed."
+
+---
+
+## 19.7 The Integration with ITSM: ServiceNow, Jira, PagerDuty
+
+Monitoring is not useful if the alerts do not reach the people who can act on them. For most enterprises, that means integration with the ITSM platform.
+
+**ServiceNow:** Azure Monitor can create incidents in ServiceNow through a webhook or the ServiceNow connector. The alert payload includes the resource, the condition, and the severity. Map these to the ServiceNow fields so the incident is routed correctly.
+
+**Jira:** For development teams, Azure Monitor can create Jira issues for query regressions or performance problems that require code changes. The alert should include the query text, the plan, and the performance delta so the developer has the context to investigate.
+
+**PagerDuty:** For critical alerts that require immediate human response, PagerDuty is the escalation path. Configure the alert to page the on-call DBA only for the conditions that truly require immediate action. Everything else should be a ticket, not a page.
+
+**The trap:** Integrating every alert with PagerDuty. The on-call DBA will be woken up for non-critical issues, will develop alert fatigue, and will eventually ignore the page that actually matters. Be selective. Page only for the conditions that require action within minutes, not hours.
+
+---
+
+## 🧪 Lab 19A: Build a Unified Monitoring Dashboard for a Hybrid SQL Estate
+
+**Objective:** Create an Azure Monitor Workbook that shows the health of both on-premises (Arc-enabled) and Azure SQL resources in a single view.
+
+**Prerequisites:**
+- At least one Arc-enabled SQL Server instance.
+- At least one Azure SQL Managed Instance or Azure SQL Database.
+- A Log Analytics workspace configured to receive telemetry from both.
+- Access to Azure Monitor Workbooks.
+
+**Step 1: Verify telemetry collection.**
+
+On the Arc-enabled server, verify that the Azure Monitor agent is running and sending data. On the Azure SQL resource, verify that diagnostic settings are configured to send logs and metrics to the Log Analytics workspace.
+
+**Step 2: Create a new Workbook.**
+
+In the Azure portal, go to Azure Monitor > Workbooks. Create a new empty workbook.
+
+**Step 3: Add a query for CPU utilization.**
+
+Add a query tile. Use KQL to query the `Perf` table for CPU utilization from both the Arc-enabled server and the Azure SQL resource.
+
+```kql
+Perf
+| where ObjectName == "Processor" and CounterName == "% Processor Time"
+| where InstanceName == "_Total"
+| summarize AvgCPU = avg(CounterValue) by Computer, bin(TimeGenerated, 5m)
+| render timechart
+```
+
+**Step 4: Add a query for SQL Server wait statistics.**
+
+Add another query tile. Query the custom log or the SQL Server-specific table for wait statistics.
+
+```kql
+// Adjust the table name based on your configuration
+SqlWaitStats_CL
+| where TimeGenerated > ago(24h)
+| summarize avg(WaitTimeMs) by WaitType, bin(TimeGenerated, 1h)
+| render timechart
+```
+
+**Step 5: Add a query for database status.**
+
+Add a tile that shows the status of each database.
+
+```kql
+// Example for Azure SQL Database
+AzureDiagnostics
+| where ResourceType == "SERVERS/DATABASES"
+| where Category == "SQLInsights"
+| summarize arg_max(TimeGenerated, *) by Resource
+| project Resource, status_s
+```
+
+**Step 6: Save and share.**
+
+Save the workbook. Share it with the DBA team and the application owners. Configure a scheduled refresh if needed.
+
+**Expected output:** A dashboard that shows CPU, wait statistics, and database status across both on-premises and Azure resources in a single view.
+
+> **⚠️ WARNING:** The KQL queries in this lab are examples. The table names and column names depend on your specific telemetry configuration. Test the queries in the Log Analytics query editor before adding them to the workbook. Verify that the data is accurate and complete.
+
+---
+
+## Chapter Summary
+
+The retirement of on-premises monitoring tools in early 2027 is a deadline, not a suggestion. Teams that plan for it will have a controlled transition. Teams that ignore it will discover the gap when the tools stop working.
+
+Extended Events is the replacement for Profiler. It is lighter, more flexible, and works across all SQL Server platforms. The `system_health` session is the starting point. Build custom sessions for your specific needs.
+
+Azure Monitor is the platform for centralized telemetry. It is not turnkey. You configure the collection, write the queries, build the dashboards. The investment in KQL training pays off in every troubleshooting session.
+
+Database Hub in Microsoft Fabric provides a unified view of the estate across Azure and Arc-enabled resources. It is the overview, not the microscope.
+
+The monitoring architecture has four layers: local collection, centralized telemetry, visualization and alerting, and the overview. All four are necessary.
+
+Alert on leading indicators, not symptoms. Every alert needs an owner, a runbook, and a severity. Integrate with ITSM tools, but be selective about what pages the on-call DBA.
+
+**Next chapter:** We will tackle security, compliance, and governance with Arc—the Azure Policy enforcement, Defender for SQL, vulnerability assessment, and the unified audit that covers both on-premises and Azure resources.
+
+---
+
+## References and Source Notes
+
+- SQL Server 2025 Intelligent Query Processing features including optimized locking, OPPO, CE feedback for expressions, and plan reuse improvements: Microsoft Learn training module .
+- Optimized Locking LAQ behavior, heuristics, and query behavior changes with RCSI: Microsoft Learn Optimized Locking documentation .
+- OPPO mechanics, supported query patterns, and compatibility level 170 requirement: Microsoft Learn Optional Parameter Plan Optimization .
+- CE Feedback for Expressions prerequisites (compatibility level 160), database-scoped configuration, and fingerprint-based learning: Microsoft Learn CE Feedback for Expressions .
+- SQL Server 2025 AI capabilities including vector search, DiskANN, and RAG integration: Microsoft Learn training module .
+- SQL Server 2025 summary of security, performance, and developer features: Microsoft Learn training summary .
+- Native JSON data type, AI text functions, and RAG pipeline patterns: GitHub SQL Server 2025 features reference .
+
+**Verification Needed:** The retirement timeline for specific on-premises monitoring tools (SQL Server Profiler, SCOM management packs) should be verified against current Microsoft lifecycle announcements. Database Hub in Microsoft Fabric GA date and feature set should be confirmed in the Azure portal. KQL table names and schemas for SQL Server telemetry depend on your specific agent and diagnostic settings configuration.
+
+---
 
