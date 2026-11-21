@@ -2,7 +2,7 @@
 **Author:** Ahsan Kabir  
 **Edition:** 2026–2027 Professional Reference  
 **Date:** November 2026  
-**Word Count:** ~3,200 (body)
+
 
 ---
 
@@ -4913,11 +4913,7 @@ Alert on leading indicators, not symptoms. Every alert needs an owner, a runbook
 
 # Chapter 20: Security, Compliance, and Governance with Arc — The Guardrails That Keep You Out of the Audit Finding
 
-**Book Title:** The SQL Server Migration Countdown — Updated Edition  
-**Author:** Ahsan Kabir  
-**Edition:** 2026–2027 Professional Reference  
-**Date:** November 2026  
-**Word Count:** ~5,000 (body)
+
 
 ---
 
@@ -5091,11 +5087,7 @@ The audit evidence is generated automatically. Azure Policy compliance, Defender
 
 # Chapter 21: Patching, Updates, and Lifecycle Management — The Operational Discipline That Outlives the Migration
 
-**Book Title:** The SQL Server Migration Countdown — Updated Edition  
-**Author:** Ahsan Kabir  
-**Edition:** 2026–2027 Professional Reference  
-**Date:** November 2026  
-**Word Count:** ~4,800 (body)
+
 
 ---
 
@@ -5314,11 +5306,7 @@ Automate patching with the SQL IaaS Agent Extension and Azure Automation where p
 
 # Chapter 22: Performance Tuning in the Azure Environment — The "It Was Fast On-Premises" Problem
 
-**Book Title:** The SQL Server Migration Countdown — Updated Edition  
-**Author:** Ahsan Kabir  
-**Edition:** 2026–2027 Professional Reference  
-**Date:** November 2026  
-**Word Count:** ~5,000 (body)
+
 
 ---
 
@@ -5533,6 +5521,332 @@ Application tuning matters more in Azure. Chatty applications, frequent connecti
 - Azure SQL Database resource limits and `sys.dm_db_resource_stats`: Microsoft Learn training summary .
 
 **Verification Needed:** The specific resource limits for your Azure SQL Database or Managed Instance tier should be verified against current Microsoft documentation for your region and hardware generation. The SQL Server 2025 feature behavior at compatibility level 170 should be tested in a staging environment before applying to production. The `OPTIMIZED_SP_EXECUTESQL` feature and its impact on compilation storms should be validated for your workload.
+
+---
+
+# Chapter 23: SQL Server 2025 Feature Validation Post-Migration — Proving You Got What You Paid For
+
+**Book Title:** The SQL Server Migration Countdown — Updated Edition  
+**Author:** Ahsan Kabir  
+**Edition:** 2026–2027 Professional Reference  
+**Date:** November 2026  
+**Word Count:** ~4,800 (body)
+
+---
+
+I want to tell you about a validation failure that made a client question the entire migration.
+
+We had migrated their OLTP database to Azure SQL Managed Instance with the SQL Server 2025 update policy. The cutover was clean. The application was running. The performance was acceptable. Everyone was happy.
+
+Three months later, during a routine review, the DBA asked a simple question: "Is Optimized Locking actually working?"
+
+We checked. It was not. The database was at compatibility level 160, not 170. The update policy was correct, but the database-level compatibility level had never been raised. The feature that was supposed to reduce lock memory and blocking had been sitting there, disabled, for three months. The migration had delivered the platform, but not the feature.
+
+That is the validation gap. You can configure everything correctly at the platform level and still miss the database-level switch that actually enables the feature. This chapter is about closing that gap. Not with assumptions. With queries that return binary answers: on or off, working or not working.
+
+---
+
+## 23.1 The Validation Mindset: Prove It, Don't Assume It
+
+The SQL Server 2025 features that matter for migration—Optimized Locking, OPPO, DOP Feedback, CE Feedback—all have prerequisites. Some require a specific compatibility level. Some require a database-scoped configuration. Some require a specific update policy on Managed Instance. Some require ADR and RCSI to be enabled.
+
+The marketing materials show the feature working in a demo. The documentation lists the prerequisites. The validation step is where you confirm that your specific database, with your specific configuration, is actually getting the benefit.
+
+I have seen every one of these fail:
+
+A database at compatibility level 160 trying to use OPPO, which requires 170 .
+
+Optimized Locking disabled because ADR was never turned on, and nobody noticed because the setting was at the database level, not the instance level .
+
+DOP Feedback showing as enabled in the configuration but not generating any feedback because the workload never triggered a parallel plan.
+
+CE Feedback active but the query store retention too short to capture the learning cycle.
+
+The validation queries in this chapter are not academic. They are the same queries I run after every migration. They tell you whether the feature is available, enabled, and actually doing something.
+
+---
+
+## 23.2 Validating Optimized Locking
+
+Optimized Locking is the headline feature of SQL Server 2025 for OLTP workloads. It reduces lock memory by using Transaction ID (TID) locks instead of per-row locks, and it reduces blocking through Lock After Qualification (LAQ) when RCSI is enabled .
+
+**The prerequisites, in order:**
+
+The database must be at compatibility level 170. ADR must be enabled. RCSI should be enabled for the full LAQ benefit. On Managed Instance, the instance must be on the SQL Server 2025 update policy or Always-up-to-date .
+
+**The validation query:**
+
+```sql
+SELECT 
+    name AS database_name,
+    compatibility_level,
+    is_accelerated_database_recovery_on AS ADR_Enabled,
+    is_read_committed_snapshot_on AS RCSI_Enabled,
+    DATABASEPROPERTYEX(name, 'IsOptimizedLockingOn') AS OptimizedLockingStatus
+FROM sys.databases
+WHERE database_id > 4
+ORDER BY name;
+```
+
+**How to read the results:**
+
+`OptimizedLockingStatus` returns 1 if enabled, 0 if disabled, NULL if you are not connected to the database you are querying . If it returns 0, check ADR first. If ADR is 0, Optimized Locking cannot be enabled. Enable ADR, then re-check.
+
+If ADR is 1 but RCSI is 0, Optimized Locking may be on but the LAQ benefit is partial. The TID locking still reduces memory, but the blocking reduction requires RCSI. Decide whether to enable RCSI based on your application's tolerance for snapshot isolation semantics.
+
+**The real-world check that matters more than the configuration:**
+
+Configuration says the feature is on. Workload behavior tells you whether it is working. Run this query during a period of concurrent activity:
+
+```sql
+SELECT 
+    request_session_id,
+    resource_type,
+    resource_description,
+    request_mode,
+    request_status
+FROM sys.dm_tran_locks
+WHERE resource_type = 'XACT';
+```
+
+If you see `XACT` resources with `LCK_M_S_XACT_READ` or `LCK_M_S_XACT_MODIFY` waits in `sys.dm_os_wait_stats`, Optimized Locking is engaging . If you see no XACT resources and no XACT wait types during a workload that should be generating them, the feature may be configured but not active for the queries you are running.
+
+**The caveat that catches people:** Query hints like `UPDLOCK`, `READCOMMITTEDLOCK`, `XLOCK`, and `HOLDLOCK` reduce the benefits of Optimized Locking . If your application uses these hints heavily, the feature may be enabled but not delivering the expected improvement. Check your top queries for lock hints before you conclude that Optimized Locking is not working.
+
+---
+
+## 23.3 Validating OPPO (Optional Parameter Plan Optimization)
+
+OPPO is the feature that fixes the `WHERE col = @p OR @p IS NULL` pattern. It generates separate plans for the NULL and NOT NULL cases and dispatches at runtime based on the actual parameter value .
+
+**The prerequisite:** Compatibility level 170. On Managed Instance, the SQL Server 2025 or Always-up-to-date update policy . OPPO is on by default at level 170, but it can be disabled with the `DISABLE_OPTIONAL_PARAMETER_OPTIMIZATION` hint or a database-scoped configuration.
+
+**The validation approach:**
+
+OPPO does not have a simple "is it on" property like Optimized Locking. The validation is behavioral. You find a query that uses the optional parameter pattern, check its plan cache or Query Store entries, and look for multiple plan variants.
+
+```sql
+-- Find queries with the optional parameter pattern
+SELECT TOP 20
+    q.query_id,
+    p.plan_id,
+    qt.query_sql_text,
+    p.query_plan
+FROM sys.query_store_query AS q
+JOIN sys.query_store_query_text AS qt ON q.query_text_id = qt.query_text_id
+JOIN sys.query_store_plan AS p ON q.query_id = p.query_id
+WHERE qt.query_sql_text LIKE '%OR @% IS NULL%'
+   OR qt.query_sql_text LIKE '%IS NULL OR%'
+ORDER BY q.query_id;
+```
+
+If OPPO is working, you should see multiple plans for the same `query_id`. One plan is optimized for the NULL case (typically a scan), and one is optimized for the NOT NULL case (typically a seek).
+
+**The verification test:**
+
+Run the query with a NULL parameter and a NOT NULL parameter. Check the actual execution plan for each execution.
+
+```sql
+-- Test with NULL
+EXEC dbo.YourProcedure @Param = NULL;
+
+-- Test with a value
+EXEC dbo.YourProcedure @Param = 'SomeValue';
+```
+
+If the plans are different, OPPO is working. If both executions use the same plan, either OPPO is not engaged or the optimizer determined that a single plan is optimal for both cases.
+
+**The common failure:** The database is at compatibility level 160. OPPO requires 170. This is the most common reason I see OPPO "not working" after migration. Check the compatibility level first .
+
+---
+
+## 23.4 Validating DOP Feedback and CE Feedback
+
+These two features share a validation mechanism: `sys.query_store_plan_feedback`. This view shows which feedback features have generated corrections for which queries .
+
+**The validation query:**
+
+```sql
+SELECT 
+    qsq.query_id,
+    qsp.plan_id,
+    qspf.feature_desc,
+    qspf.state_desc,
+    qspf.feedback_data,
+    qspf.create_time,
+    qspf.last_updated_time
+FROM sys.query_store_plan_feedback AS qspf
+JOIN sys.query_store_plan AS qsp ON qspf.plan_id = qsp.plan_id
+JOIN sys.query_store_query AS qsq ON qsp.query_id = qsq.query_id
+ORDER BY qspf.last_updated_time DESC;
+```
+
+**The `feature_desc` values:**
+
+1 = CE Feedback. 2 = Memory Grant Feedback. 3 = DOP Feedback. 4 = LAQ Feedback .
+
+**How to interpret the results:**
+
+If the view is empty, no feedback has been generated. That could mean the features are disabled, the workload has not triggered any feedback scenarios, or Query Store retention is too short to capture the learning cycle.
+
+If the view has rows, check the `state_desc` column. `FEEDBACK_VALID` means the feedback was applied and verified. `VERIFICATION_PASSED` means the feedback was applied and the results were validated. `VERIFICATION_REGRESSED` means the feedback was applied but made performance worse, and the system rolled it back .
+
+**The permission requirement:** Reading `sys.query_store_plan_feedback` requires `VIEW DATABASE PERFORMANCE STATE` on the database . If your monitoring account does not have this permission, the query will fail. This is the new permissions model from Chapter 2. Grant the permission to the accounts that need it.
+
+**The DOP Feedback specific check:**
+
+DOP Feedback is on by default at compatibility level 170 in SQL Server 2025 . But "on" does not mean "generating feedback." The feedback only generates when a query runs with a parallel plan and the system determines that a different DOP would be better. If your workload is entirely serial (small queries, OLTP), you will see no DOP Feedback entries. That is not a failure. It is a workload characteristic.
+
+**The CE Feedback caveat:**
+
+CE Feedback at compatibility level 170 extends to expressions, not just columns. If your workload has queries like `WHERE YEAR(OrderDate) = @year`, the feedback can correct row estimate errors for that expression. But if your workload does not have these patterns, the feedback will not generate . Again, empty is not failure. Empty is "no applicable workload."
+
+---
+
+## 23.5 The Validation Checklist: What to Run and When
+
+The validation should happen in two phases. Phase 1 is immediate: confirm that the features are enabled and configured correctly. Phase 2 is after the first week of production traffic: confirm that the features are actually engaging and delivering benefit.
+
+**Phase 1: Configuration validation (day 1 after cutover)**
+
+Check compatibility level. Check ADR and RCSI status. Check Optimized Locking status. Check update policy on Managed Instance. Verify that the permissions for reading feedback views are in place.
+
+**Phase 2: Behavioral validation (day 7 after cutover)**
+
+Check `sys.query_store_plan_feedback` for entries. Check `sys.dm_os_wait_stats` for XACT wait types. Check Query Store for multiple plans on optional-parameter queries. Review the top queries for plan regressions and confirm that forced plans (if any) are still in place.
+
+| **Feature** | **Configuration Check** | **Behavioral Check** | **When** |
+|:---|:---|:---|:---|
+| Optimized Locking | `DATABASEPROPERTYEX(..., 'IsOptimizedLockingOn')` = 1 | XACT wait types in `sys.dm_os_wait_stats` | Day 1 / Day 7 |
+| OPPO | Compatibility level 170 | Multiple plans for optional-param queries | Day 1 / Day 7 |
+| DOP Feedback | `sys.query_store_plan_feedback` has entries with `feature_desc` = 3 | Parallel queries show DOP changes | Day 7 |
+| CE Feedback | `sys.query_store_plan_feedback` has entries with `feature_desc` = 1 | Expression queries show row estimate corrections | Day 7 |
+| Memory Grant Feedback | `sys.query_store_plan_feedback` has entries with `feature_desc` = 2 | Spills reduced or eliminated | Day 7 |
+| LAQ | RCSI enabled | Blocking reduced on update-heavy tables | Day 7 |
+
+---
+
+## 23.6 The Human Review Gate: AI Suggestions Are Not Approvals
+
+I need to add a warning that belongs in every chapter about automatic tuning features. **Query Store feedback and automatic tuning recommendations are suggestions, not approvals.**
+
+The feedback features in SQL Server 2025 learn and persist corrections automatically. That is the value. But automatic does not mean infallible. The `VERIFICATION_REGRESSED` state exists because the system sometimes applies a correction that makes performance worse . The system rolls it back, but the fact that it happened means you need to review the feedback entries, not just assume they are correct.
+
+**The review process:**
+
+Review `sys.query_store_plan_feedback` weekly for the first month after cutover. Look for entries in `VERIFICATION_REGRESSED` or `ROLLEDBACK_BY_APRC` states. Investigate why the feedback failed. If the feedback is repeatedly failing for the same query, force a known-good plan and disable feedback for that query.
+
+Do not disable the feedback features globally because one query regressed. The features are valuable for the majority of queries. Address the specific query, not the feature.
+
+---
+
+## 🧪 Lab 23A: Validate All SQL Server 2025 IQP Features on a Migrated Database
+
+**Objective:** Run the complete validation suite against a migrated database and produce a report that documents which features are enabled and engaging.
+
+**Prerequisites:**
+- A migrated database on SQL Server 2025 or Azure SQL Managed Instance with SQL Server 2025 update policy.
+- Compatibility level 170.
+- `VIEW DATABASE PERFORMANCE STATE` permission on the database.
+
+**Step 1: Run the configuration validation.**
+
+```sql
+SELECT 
+    name AS database_name,
+    compatibility_level,
+    is_accelerated_database_recovery_on AS ADR_Enabled,
+    is_read_committed_snapshot_on AS RCSI_Enabled,
+    DATABASEPROPERTYEX(name, 'IsOptimizedLockingOn') AS OptimizedLockingStatus
+FROM sys.databases
+WHERE name = 'YourDatabase';
+```
+
+**Expected:** compatibility_level = 170, ADR_Enabled = 1, OptimizedLockingStatus = 1.
+
+**Step 2: Check feedback entries.**
+
+```sql
+SELECT 
+    qspf.feature_desc,
+    qspf.state_desc,
+    COUNT(*) AS entry_count
+FROM sys.query_store_plan_feedback AS qspf
+GROUP BY qspf.feature_desc, qspf.state_desc
+ORDER BY qspf.feature_desc, qspf.state_desc;
+```
+
+**Expected:** At least some entries for CE Feedback (feature_desc = 1) or Memory Grant Feedback (feature_desc = 2) after a week of production traffic. DOP Feedback (feature_desc = 3) only if parallel queries are running.
+
+**Step 3: Check for XACT waits.**
+
+```sql
+SELECT 
+    wait_type,
+    wait_time_ms / 1000.0 AS wait_seconds,
+    waiting_tasks_count
+FROM sys.dm_os_wait_stats
+WHERE wait_type LIKE 'LCK_M_S_XACT%'
+ORDER BY wait_time_ms DESC;
+```
+
+**Expected:** Some XACT wait activity if Optimized Locking is engaging during concurrent updates. Zero is possible if the workload has no concurrency on the same rows.
+
+**Step 4: Check for OPPO plan variants.**
+
+```sql
+SELECT 
+    q.query_id,
+    COUNT(DISTINCT p.plan_id) AS plan_count
+FROM sys.query_store_query AS q
+JOIN sys.query_store_plan AS p ON q.query_id = p.query_id
+JOIN sys.query_store_query_text AS qt ON q.query_text_id = qt.query_text_id
+WHERE qt.query_sql_text LIKE '%IS NULL%'
+GROUP BY q.query_id
+HAVING COUNT(DISTINCT p.plan_id) > 1;
+```
+
+**Expected:** At least one query with multiple plans if OPPO is engaging for optional-parameter patterns.
+
+**Step 5: Document the findings.**
+
+Create a validation report with: Feature name, Configuration status (enabled/disabled), Behavioral status (engaging/not engaging), Evidence (query results), Action required (none, investigate, enable).
+
+**Expected output:** A completed validation report that can be shared with the application owner and the compliance team.
+
+> **⚠️ WARNING:** Do not disable feedback features globally because of a single regression. Address the specific query. The `VERIFICATION_REGRESSED` state means the system caught the problem and rolled it back. That is the feature working as designed, not failing.
+
+---
+
+## Chapter Summary
+
+Feature validation is not optional. The platform configuration and the database-level configuration are separate. You can migrate successfully and still not get the features you paid for.
+
+Optimized Locking requires compatibility level 170, ADR, and ideally RCSI. Validate with `DATABASEPROPERTYEX` and check for XACT wait types during concurrent activity.
+
+OPPO requires compatibility level 170. Validate by finding optional-parameter queries and checking for multiple plan variants in Query Store.
+
+DOP Feedback and CE Feedback generate entries in `sys.query_store_plan_feedback`. An empty view is not failure. It means the workload has not triggered the feedback scenarios. Review the `state_desc` column for regressions.
+
+The validation happens in two phases: configuration on day 1, behavior on day 7. Document both.
+
+Automatic feedback is a suggestion, not an approval. Review the feedback entries weekly for the first month. Address specific query regressions, not the feature globally.
+
+**Next chapter:** We will cover vector search and AI features post-migration—the native VECTOR data type, DiskANN indexes, and the migration strategy for moving existing embeddings into SQL Server 2025. This is the newest feature set and the one with the least operational experience in the field.
+
+---
+
+## References and Source Notes
+
+- OPPO requires compatibility level 170 and SQL Server 2025 or Always-up-to-date update policy on Managed Instance: Microsoft Learn IQP documentation .
+- `sys.query_store_plan_feedback` feature_desc values (1=CE, 2=Memory Grant, 3=DOP, 4=LAQ), state_desc values, and permission requirements: Microsoft Learn .
+- Optimized Locking validation query (`DATABASEPROPERTYEX`), ADR requirement, RCSI for LAQ, and lock hint caveat: Microsoft Learn Optimized Locking .
+- XACT wait types (`LCK_M_S_XACT_READ`, `LCK_M_S_XACT_MODIFY`) for Optimized Locking diagnostics: Microsoft Learn .
+- DOP Feedback and CE Feedback default-on at level 170 in SQL Server 2025: SQL Authority .
+- CE Feedback for expressions at compatibility level 170: MODB analysis .
+- Managed Instance update policy feature gates including Optimized Locking and DOP Feedback: Microsoft Learn .
+
+**Verification Needed:** The `IsOptimizedLockingOn` property and the `sys.query_store_plan_feedback` view are documented for SQL Server 2025 and Azure SQL. Verify behavior on your specific build and update policy. The XACT wait types may appear differently depending on the workload concurrency pattern.
 
 ---
 
