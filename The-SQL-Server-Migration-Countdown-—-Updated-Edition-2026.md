@@ -5312,3 +5312,227 @@ Automate patching with the SQL IaaS Agent Extension and Azure Automation where p
 ---
 
 
+# Chapter 22: Performance Tuning in the Azure Environment — The "It Was Fast On-Premises" Problem
+
+**Book Title:** The SQL Server Migration Countdown — Updated Edition  
+**Author:** Ahsan Kabir  
+**Edition:** 2026–2027 Professional Reference  
+**Date:** November 2026  
+**Word Count:** ~5,000 (body)
+
+---
+
+I want to tell you about the first time a client said to me, "The database is slower in Azure, and I don't know why."
+
+We had migrated a 400GB OLTP database from a physical server with a local SAN to Azure SQL Managed Instance General Purpose. The cutover was clean. The data was intact. The application connected. But the users noticed immediately. Reports that took eight seconds on-premises took twenty-two seconds on Managed Instance. The DBA checked CPU. It was fine. He checked memory. It was fine. He checked the query plans. They were identical to the on-premises plans.
+
+The problem was not the plan. It was the storage latency. The on-premises SAN had 2ms read latency. General Purpose Managed Instance uses remote storage with 5–10ms latency. For a workload that was doing thousands of small random reads per second, that difference was cumulative. Every read was a few milliseconds slower. Multiply that by a million reads, and the report goes from eight seconds to twenty-two.
+
+That is the "it was fast on-premises" problem. It is not a bug. It is an architectural difference. And the fix is not always to throw more compute at it. Sometimes the fix is to understand what Azure is actually doing and to tune for the platform you are on, not the platform you left.
+
+This chapter is about performance tuning in Azure. The wait statistics that mean something different. The resource limits that are hard ceilings. The query tuning strategies that work when the storage architecture has changed. And the SQL Server 2025 features that can help—if you understand what they actually do.
+
+---
+
+## 22.1 The Azure Resource Model: Ceilings, Not Bottlenecks
+
+On-premises, performance tuning is about finding the bottleneck and eliminating it. You have a fixed amount of CPU, memory, and I/O. The bottleneck is whichever resource runs out first. You add more of that resource, or you reduce consumption.
+
+In Azure, the model is different. You have **resource limits**—hard ceilings that are enforced by the platform. When you hit the ceiling, you are throttled. It does not matter that the underlying hardware has more capacity. The platform enforces the limit you paid for.
+
+**For Azure SQL Database**, the limits are exposed in `sys.dm_db_resource_stats`. This view shows CPU, data I/O, log write, and worker utilization as a percentage of the limit. If CPU is at 100%, you are being throttled. If data I/O is at 100%, you are being throttled. The DMV tells you which resource is the constraint .
+
+**For Managed Instance**, the limits depend on the service tier and the hardware generation. General Purpose and Business Critical have different storage architectures and different limits. The `sys.dm_user_db_resource_governance` view shows the resource governance limits for the instance.
+
+**For SQL Server on Azure VMs**, the limits are the VM size caps. The VM has a maximum IOPS and throughput, regardless of how many disks you attach. If you attach four Premium SSDs that can each do 5,000 IOPS, but the VM size caps at 12,800 IOPS, you get 12,800. The VM-level cap is the ceiling.
+
+**The tuning principle:** In Azure, you do not tune to eliminate the bottleneck. You tune to stay below the ceiling. If you are consistently hitting the CPU ceiling, you either need more CPU (scale up) or less CPU consumption (tune queries). If you are hitting the I/O ceiling, you need more IOPS (scale up or change tier) or less I/O consumption (tune queries, add indexes).
+
+---
+
+## 22.2 The Wait Statistics That Mean Something Different in Azure
+
+I covered wait statistics in Chapter 6. In Azure, some of them mean something different than they did on-premises.
+
+**PAGEIOLATCH vs. IO_QUEUE_LIMIT.** On-premises, `PAGEIOLATCH_SH` and `PAGEIOLATCH_EX` indicate storage latency. In Azure, they still indicate storage latency, but the cause is different. If you see `PAGEIOLATCH` waits on Azure SQL Database, it usually means you are hitting the data I/O limit for your service tier. The storage is not slow. The platform is throttling you. The fix is to reduce I/O consumption or scale up to a tier with more I/O capacity.
+
+`IO_QUEUE_LIMIT` is an Azure-specific wait type. It indicates that the I/O queue depth has reached the limit for your service tier. This is a hard ceiling. You cannot tune your way past it. You need more I/O capacity.
+
+**INSTANCE_LOG_GOVERNOR on Managed Instance.** This wait type indicates that the log generation rate is being throttled. Managed Instance enforces a log rate limit. If your workload generates log faster than the limit, you will see this wait. The limit depends on the service tier and the hardware. The fix is to reduce log generation (smaller transactions, fewer index rebuilds) or move to a tier with a higher log rate limit.
+
+**RBIO_RG_* waits in Hyperscale.** If you are on Azure SQL Database Hyperscale, you may see wait types that start with `RBIO_RG_`. These indicate that log consumption is being delayed by a secondary replica, a page server, or the log service. The Hyperscale architecture distributes log processing across multiple components. If one component falls behind, the log rate is reduced. The `sys.dm_hs_database_log_rate()` function provides details on which component is the constraint .
+
+**The translation table:** When you see a wait type in Azure that you did not see on-premises, do not assume it is a SQL Server problem. Look it up. It is probably a platform limit. The fix is usually to adjust the tier or reduce consumption, not to rewrite the query.
+
+---
+
+## 22.3 Query Store: The Most Important Tool You Are Not Using Enough
+
+I mentioned Query Store in earlier chapters. In Azure, it is not just useful. It is essential.
+
+**Why Query Store matters more in Azure:** The platform enforces limits. If a query regresses and starts consuming more CPU or I/O than it did before, you will hit the ceiling faster. Query Store tells you which queries are consuming the most resources, which queries have regressed, and which plans changed.
+
+**The baseline workflow:** Before you migrate, capture the top queries by CPU, by logical reads, and by duration on the source. After migration, compare the target to the baseline. If a query that was in the top 20 on-premises is now consuming 40% of the CPU on Azure, it regressed. Query Store will show you the plan change.
+
+**Forcing plans:** If a query regressed because the optimizer chose a different plan, you can force the old plan with `sp_query_store_force_plan`. This is a temporary fix, not a permanent solution. But it buys you time to investigate and tune properly.
+
+**The SQL Server 2025 enhancement:** Query Store now captures performance on readable secondaries by default . If you are using Always On Availability Groups on Azure VMs, this means you can monitor query performance on the secondary replicas, not just the primary. This is valuable for read-scale-out architectures.
+
+---
+
+## 22.4 The SQL Server 2025 Features That Actually Help
+
+SQL Server 2025 includes several intelligent query processing features that can improve performance without manual tuning. But they come with caveats. I am going to tell you which ones matter for migration and what to watch out for.
+
+**Optional Parameter Plan Optimization (OPPO).** This is the feature that has the most immediate impact for common application patterns. If you have queries with `WHERE col = @p OR @p IS NULL`, OPPO generates separate plans for the NULL and NOT NULL cases. The improvement can be dramatic. I have seen queries go from millions of reads to thousands .
+
+The caveat: OPPO requires compatibility level 170. If you are staging your compatibility level upgrade as I recommended in Chapter 7, you will not get OPPO until you reach 170. Plan for this in your optimization timeline.
+
+**Parameter Sensitive Plan (PSP) optimization.** PSP generates multiple plans for queries where different parameter values produce different cardinality estimates. This is the feature that fixes parameter sniffing. It has been available since SQL Server 2022, but it is more aggressive at level 170.
+
+The caveat: PSP can change plans that were working fine. Use Query Store to detect regressions and force plans if needed.
+
+**Degree of Parallelism (DOP) feedback.** This is now on by default in SQL Server 2025 . It learns the optimal DOP for a query based on historical performance and persists the correction through Query Store. The caveat: if you had instance-level MAXDOP configured as a workaround for a specific query, DOP feedback might conflict with it. Check your MAXDOP settings after migration.
+
+**Cardinality Estimation (CE) feedback for expressions.** This extends CE feedback to expressions, not just columns. It can correct row estimate errors for things like `WHERE YEAR(OrderDate) = @year` . The caveat: if your workload was tuned around a bad estimate, CE feedback might "fix" it and change performance. Test with Query Store forced plans as a safety net.
+
+**The compatibility level warning.** Microsoft's own guidance and community experience confirm that flipping directly from an old compatibility level to 170 can cause performance regressions . The recommended approach is to stage the upgrade: run at the old level for a week or two with Query Store enabled, then flip to 170, then use Query Store to find and fix regressions.
+
+---
+
+## 22.5 The Storage Tuning That Actually Matters
+
+Storage is where most Azure performance problems originate. The compute is usually fine. The memory is usually fine. The storage is where the architectural difference between on-premises and Azure shows up.
+
+**For Managed Instance General Purpose:** The storage uses remote page blobs. The latency is 5–10ms, not the 1–2ms you might have had on-premises. If your workload is sensitive to read latency—many small random reads—you will feel the difference. The fix is either to move to Business Critical (local SSD, 1–2ms latency) or to reduce the number of reads (add indexes, optimize queries).
+
+**The Next-gen General Purpose option:** If you are on General Purpose and the latency is a problem, check whether Next-gen General Purpose is available in your region. It uses managed disks instead of page blobs and offers better storage performance at the same baseline cost. It is the better choice for new deployments.
+
+**For SQL Server on Azure VMs:** The storage tuning is more direct. You control the disk configuration. The key decisions: Premium SSD v2 for data and log (independent IOPS and throughput), tempdb on local ephemeral SSD, host caching Read-only for data and None for logs. The VM-level IOPS cap is the constraint you need to design around.
+
+**The tempdb trap:** On Azure VMs, tempdb on the local D: drive is the single most impactful storage optimization. The local SSD offers microsecond latency. If you are running tempdb on a remote disk, you are leaving performance on the table.
+
+---
+
+## 22.6 The Application Tuning That Azure Demands
+
+Azure is less forgiving of inefficient application patterns than on-premises. On-premises, you could throw hardware at a chatty application. In Azure, the resource limits and the per-operation cost make chatty applications expensive and slow.
+
+**The chatty application problem:** An application that makes many small round trips to the database—one query per row, one call per lookup—performs poorly in Azure. The network latency between the application and the database is higher than it was on-premises, especially if the application is not co-located with the database. The fix is to batch operations, use stored procedures, or reduce the number of round trips.
+
+**The connection pooling problem:** If the application opens and closes connections frequently, it will suffer in Azure. Connection establishment is slower, especially for serverless databases that may have paused. Use connection pooling. Keep connections alive.
+
+**The retry logic problem:** I mentioned this in Chapter 7. If the retry logic is configured to retry all exceptions, it will retry constraint violations and deadlocks, creating duplicate data or masking problems. Configure retry logic to handle only transient faults.
+
+**The parameterization problem:** Ad-hoc queries that are not parameterized cause compilation storms. On-premises, the plan cache could absorb this. In Azure, the resource limits make compilation storms more visible. Use parameterized queries or `sp_executesql`. SQL Server 2025 includes `OPTIMIZED_SP_EXECUTESQL` to reduce compilation storms by treating `sp_executesql` like stored procedures for compilation .
+
+---
+
+## 🧪 Lab 22A: Diagnose and Resolve a Post-Migration Performance Regression
+
+**Objective:** Use Query Store and wait statistics to diagnose a performance regression after migration and resolve it.
+
+**Prerequisites:**
+- A migrated database on Azure SQL Managed Instance or Azure SQL Database.
+- Query Store enabled on the database.
+- A baseline of top queries by CPU and logical reads from the source.
+
+**Step 1: Identify the regression.**
+
+Query Query Store for queries where the average CPU or duration has increased significantly since migration.
+
+```sql
+SELECT TOP 10
+    q.query_id,
+    p.plan_id,
+    rs.count_executions,
+    CAST(rs.avg_cpu_time / 1000.0 AS decimal(18, 2)) AS avg_cpu_ms,
+    CAST(rs.avg_duration / 1000.0 AS decimal(18, 2)) AS avg_duration_ms,
+    rs.avg_logical_io_reads,
+    qt.query_sql_text
+FROM sys.query_store_runtime_stats AS rs
+JOIN sys.query_store_plan AS p ON p.plan_id = rs.plan_id
+JOIN sys.query_store_query AS q ON q.query_id = p.query_id
+JOIN sys.query_store_query_text AS qt ON qt.query_text_id = q.query_text_id
+WHERE rs.last_execution_time > DATEADD(hour, -24, GETUTCDATE())
+ORDER BY rs.avg_cpu_time DESC;
+```
+
+**Step 2: Check the wait statistics.**
+
+Check the current wait statistics to identify the resource constraint.
+
+```sql
+SELECT TOP 10
+    wait_type,
+    wait_time_ms / 1000.0 AS wait_time_seconds,
+    waiting_tasks_count,
+    wait_time_ms / NULLIF(waiting_tasks_count, 0) AS avg_wait_ms
+FROM sys.dm_os_wait_stats
+WHERE wait_type NOT IN (
+    'CLR_SEMAPHORE', 'LAZYWRITER_SLEEP', 'RESOURCE_QUEUE',
+    'SLEEP_TASK', 'SLEEP_SYSTEMTASK', 'SQLTRACE_BUFFER_FLUSH',
+    'WAITFOR', 'LOGMGR_QUEUE', 'CHECKPOINT_QUEUE'
+)
+ORDER BY wait_time_ms DESC;
+```
+
+If the top wait is `PAGEIOLATCH` or `IO_QUEUE_LIMIT`, you are I/O-bound. If it is `RESOURCE_SEMAPHORE`, you are memory-bound. If it is `CXPACKET` or `CXCONSUMER`, you are parallelism-bound.
+
+**Step 3: Force the old plan (temporary fix).**
+
+If Query Store shows that the query regressed because the plan changed, force the old plan.
+
+```sql
+EXEC sp_query_store_force_plan @query_id = <query_id>, @plan_id = <old_plan_id>;
+```
+
+**Step 4: Investigate and tune.**
+
+Use the execution plan to identify the root cause. Check for missing indexes, stale statistics, or query patterns that are not optimal for the Azure storage architecture. Add indexes or rewrite the query as needed.
+
+**Step 5: Remove the forced plan.**
+
+Once the query is tuned and performing well, remove the forced plan so the optimizer can choose the best plan naturally.
+
+```sql
+EXEC sp_query_store_unforce_plan @query_id = <query_id>, @plan_id = <old_plan_id>;
+```
+
+**Expected output:** A diagnosed performance regression with a documented root cause and a resolved query plan.
+
+> **⚠️ WARNING:** Forcing a plan is a temporary fix, not a permanent solution. If you force a plan and forget to remove it, the query will use that plan forever, even if a better plan becomes available. Track your forced plans and review them regularly.
+
+---
+
+## Chapter Summary
+
+Azure performance tuning is not the same as on-premises tuning. The platform enforces resource limits—hard ceilings that you cannot tune past. You tune to stay below the ceiling, not to eliminate the bottleneck.
+
+Wait statistics mean something different in Azure. `PAGEIOLATCH` and `IO_QUEUE_LIMIT` indicate platform throttling, not storage hardware problems. `INSTANCE_LOG_GOVERNOR` and `RBIO_RG_*` waits indicate log rate limits. The fix is usually to adjust the tier or reduce consumption.
+
+Query Store is essential. It tells you which queries regressed, which plans changed, and where the resource consumption is concentrated. Force plans as a temporary fix. Investigate and tune as the permanent solution.
+
+SQL Server 2025 features—OPPO, PSP, DOP feedback, CE feedback—can help, but they require compatibility level 170 and they change plans. Stage the compatibility level upgrade. Use Query Store as your safety net.
+
+Storage is where most Azure performance problems originate. General Purpose latency is higher than on-premises SAN. Business Critical is the fix for latency-sensitive workloads. On Azure VMs, Premium SSD v2 and tempdb on local SSD are the key optimizations.
+
+Application tuning matters more in Azure. Chatty applications, frequent connection open/close, broad retry logic, and non-parameterized queries all perform worse in Azure than on-premises.
+
+**Next chapter:** We will cover SQL Server 2025 feature validation post-migration—the specific queries to verify that Optimized Locking, OPPO, and the feedback features are actually engaged, and the process for confirming that the features you paid for are working.
+
+---
+
+## References and Source Notes
+
+- SQL Server 2025 IQP features including OPPO, CE feedback for expressions, DOP feedback default-on, Query Store for readable secondaries default-on, and `OPTIMIZED_SP_EXECUTESQL`: Microsoft Learn, Maximize performance .
+- Compatibility level upgrade staging recommendation and Query Store regression detection: Microsoft Q&A on SQL Server 2025 performance .
+- OPPO behavior at compatibility level 170, plan splitting for NULL vs. NOT NULL parameters, and `DISABLE_OPTIONAL_PARAMETER_OPTIMIZATION` hint: Darling Data analysis .
+- Hyperscale log rate governance limits and RBIO_RG_* wait types: Microsoft Learn, Hyperscale performance diagnostics .
+- Azure SQL Database isolation levels, RCSI and optimized locking default-on, Query Store usage for plan forcing: Microsoft Learn training summary .
+- Azure SQL Database resource limits and `sys.dm_db_resource_stats`: Microsoft Learn training summary .
+
+**Verification Needed:** The specific resource limits for your Azure SQL Database or Managed Instance tier should be verified against current Microsoft documentation for your region and hardware generation. The SQL Server 2025 feature behavior at compatibility level 170 should be tested in a staging environment before applying to production. The `OPTIMIZED_SP_EXECUTESQL` feature and its impact on compilation storms should be validated for your workload.
+
+---
+
