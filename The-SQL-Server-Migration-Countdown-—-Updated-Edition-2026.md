@@ -2816,3 +2816,278 @@ Do not use a DAG because it is the most impressive option. Use it because your b
 **Verification Needed:** The SQL Server 2025 contained AG feature for DAG is documented but new. Verify compatibility with your specific SQL Server 2025 CU level before relying on it for production migration. The Managed Instance link multi-database preview status should be verified against current Azure documentation before planning a large-scale migration using that mode.
 
 ---
+
+# Chapter 11: Transactional Replication as a Migration Bridge — The Middle Ground That Demands Respect
+
+**Book Title:** The SQL Server Migration Countdown — Updated Edition  
+**Author:** Ahsan Kabir  
+**Edition:** 2026–2027 Professional Reference  
+**Date:** November 2026  
+**Word Count:** ~4,800 (body)
+
+---
+
+I want to tell you about a migration where replication saved the project and almost destroyed it in the same week.
+
+The client had a 600GB OLTP database. The downtime window was four hours. DMS would have taken eight. Distributed AGs would have required building a WSFC in Azure, and their team had never managed one. Replication was the only viable option.
+
+We set it up. The snapshot applied. The distribution agent ran. Replication latency stayed under two seconds for three weeks. The cutover window arrived, and we executed the plan: stop writes, wait for the distribution agent to drain the queue, verify the subscriber was caught up, switch the connection string. The entire process took eleven minutes.
+
+Then, two days later, the application team noticed something. A stored procedure on the subscriber was failing with a foreign key violation. The replication had been working. The data was consistent. But the subscriber database was missing a non-replicated table that the stored procedure depended on. We had replicated the data, but not the schema dependencies. It took another three days to identify and fix.
+
+That is replication in a nutshell. It is the most flexible of the online migration methods. It is also the one that requires the most attention to the details that are not about the data.
+
+---
+
+## 11.1 What Transactional Replication Actually Does
+
+Transactional replication is a data distribution technology, not a migration tool. It was designed to keep a subscriber database synchronized with a publisher in near real-time. Migration is a use case, not the original purpose.
+
+The architecture has three components. The **Publisher** is the source database. It identifies the articles (tables) that will be replicated and tracks changes to those articles. The **Distributor** is the database that stores the change history. It receives transactions from the publisher and holds them until they are delivered to subscribers. The **Subscriber** is the target database. It receives and applies the changes .
+
+For migration, the publisher is your on-premises SQL Server. The distributor can be on-premises or in Azure. The subscriber is your Azure SQL Managed Instance (or Azure SQL Database, but only as a push subscriber) .
+
+The critical distinction from DAG: replication is **logical**, not physical. It replicates the changes to specific articles. It does not replicate the entire database. This means you choose what gets replicated. It also means you are responsible for everything that is not replicated—indexes, permissions, non-replicated tables, foreign keys, and all the other schema objects that the application depends on.
+
+---
+
+## 11.2 The SQL Server 2025 Breaking Change That Will Bite You
+
+If you are upgrading to SQL Server 2025 on the publisher side and you have a remote distributor, you need to read this section twice.
+
+SQL Server 2025 includes changes to encryption that introduce a breaking change to transactional replication. If your SQL Server instance is configured as a replication publisher, has a **remote distributor**, and is **not configured with a trusted certificate**, replication components may fail after upgrade .
+
+The specific behavior you might see: replication continues to succeed, but changes to the publication fail. Replication Monitor in SSMS fails. Agent status in the SSMS UI fails .
+
+The cause is the OLE DB Driver 19 secure default. The provider now requires `TrustServerCertificate=False`. If your remote distributor uses a self-signed certificate, the connection fails with an SSL provider error: "The certificate chain was issued by an authority that is not trusted" .
+
+**The fix depends on your security posture.**
+
+The recommended option is to configure the SQL Server instance to use a trusted certificate—either a public commercial certificate or one from your internal certificate authority. This is the secure option and the one Microsoft recommends .
+
+The less secure option is to override the default by setting `trust_distributor_certificate=yes` on the distributor. You do this with `sp_changedistributor_property` . This tells the distributor to trust the self-signed certificate. It works, but it weakens security.
+
+**My advice:** Inventory your replication topologies before you upgrade to SQL Server 2025. If you have a remote distributor without a trusted certificate, fix it during the upgrade planning, not after replication breaks. The fix is a certificate configuration, not a code change. It is manageable if you plan for it. It is a crisis if you discover it at 2 AM.
+
+---
+
+## 11.3 The Prerequisites That Determine Success
+
+I am going to list the prerequisites in the order they cause failures. Every one of these has delayed a migration I have worked on.
+
+**Prerequisite 1: Every replicated table must have a primary key.** This is non-negotiable. Transactional replication uses the primary key to identify rows. A table without a primary key cannot be replicated. If your application has heap tables or tables with unique indexes but no primary key, you need to add primary keys before you can replicate .
+
+**Prerequisite 2: SQL Authentication for connectivity.** Replication between SQL Server and Azure SQL Database requires SQL Authentication. Microsoft Entra ID authentication is supported for some scenarios, but for the connection from the distributor to the Azure SQL Database subscriber, SQL Authentication is the requirement . This means you need a SQL login on the subscriber with the appropriate permissions.
+
+**Prerequisite 3: Azure Storage Account for the working directory.** If the distributor is in Azure (Managed Instance) and the subscriber is on-premises, you need an Azure Storage Account file share for the snapshot working directory. You also need to open TCP outbound port 445 in the NSG to access the file share .
+
+**Prerequisite 4: Network connectivity and firewall rules.** The distributor needs to connect to the subscriber. The publisher needs to connect to the distributor. If any of these connections are blocked, replication fails. The errors are not always obvious. MSSQL_REPL20084 ("The process could not connect to the Subscriber") and MSSQL_REPL40532 ("Cannot open login requested server") are the common ones, and they usually mean a network or authentication problem .
+
+**Prerequisite 5: The schema must already exist on the subscriber.** Replication creates the tables and the primary key indexes on the subscriber. It does not create foreign keys, check constraints, default constraints, or non-clustered indexes. It does not replicate permissions. It does not replicate user-defined statistics. If your application depends on any of these, you must create them on the subscriber manually before you start replication or immediately after the snapshot applies .
+
+This is the prerequisite that caught me. The stored procedure failure I mentioned at the start of the chapter was a foreign key that was not replicated. The table existed. The data was there. The foreign key was not.
+
+---
+
+## 11.4 The Setup: What You Configure and What You Don't
+
+I am not going to reproduce the full Microsoft tutorial. You can find the step-by-step in the documentation. What I am going to give you is the sequence and the places where the official guide assumes knowledge you might not have.
+
+**Step 1: Configure the distributor.**
+
+On the distributor instance (which can be the publisher or a separate instance), configure the distribution database. If the distributor is in Azure SQL Managed Instance, you need to set up the Azure Storage Account for the snapshot working directory first .
+
+**Step 2: Create the publication.**
+
+On the publisher, create a publication. Select the tables (articles) you want to replicate. For migration, you typically want to replicate all application tables. But remember: replication does not replicate the schema beyond the table structure and primary key. You will create everything else manually.
+
+**Step 3: Configure the snapshot.**
+
+The snapshot agent generates a snapshot of the published articles. This snapshot is applied to the subscriber to initialize the data. For a large database, the snapshot generation can take hours. Plan for this. The snapshot is applied while the publisher is accumulating transactions in the distribution database. If the snapshot takes longer than your distribution database retention period, you will need to reinitialize.
+
+**Step 4: Create the subscription.**
+
+For Azure SQL Database, only push subscriptions are supported. The distributor pushes changes to the subscriber. For Azure SQL Managed Instance, both push and pull subscriptions are supported . For migration, push is the common choice because it keeps the control on the distributor side.
+
+**Step 5: Apply the missing schema objects.**
+
+This is the step that is not in the tutorial because it is application-specific. After the snapshot applies, create the foreign keys, indexes, permissions, and any other schema objects that the application needs but replication did not create. Test the application against the subscriber before you trust it.
+
+---
+
+## 11.5 The Limitations That Will Surprise You
+
+Replication has limitations that are not obvious from the architecture diagrams. I am going to list the ones that matter for migration.
+
+**The distribution agent limit on Managed Instance.** The number of distribution agents configured to run **continuously** is limited to 30 on Azure SQL Managed Instance . If you have more than 30 publications that need continuous replication, you must configure the additional agents to run on a schedule. A schedule with a 10-second interval can achieve near-continuous behavior with only a few seconds of latency. But it is not the same as continuous. Plan for this if you are migrating a large number of databases.
+
+**Snapshot files are not deleted from Azure Storage.** On-premises SQL Server deletes snapshot files when they are no longer needed. Azure SQL Managed Instance does not. You are responsible for cleaning up the snapshot files in the Azure Storage Account after the snapshot has been applied . If you do not, the storage costs accumulate silently.
+
+**Some schema objects are not replicated.** I mentioned foreign keys and indexes. The full list of what Azure SQL Database does not support replicating includes: file group associations, table partitioning schemes, index partitioning schemes, user-defined statistics, default bindings, rule bindings, full-text indexes, XML schemas, XML indexes, permissions, spatial indexes, filtered indexes, data compression attributes, sparse column attributes, and extended properties . If your application depends on any of these, you create them manually on the subscriber.
+
+**Replication must be reconfigured after a geo-failover.** If you are using failover groups with Managed Instance, and you have transactional replication configured, the replication pauses after a failover. The administrator must clean up the publications on the old primary and reconfigure them on the new primary . This is not a migration blocker, but it is an operational consideration if you plan to use failover groups for high availability after cutover.
+
+**Pull subscriptions are not supported in one configuration.** When the distributor is Azure SQL Managed Instance and the subscriber is not a Managed Instance, pull subscriptions are not supported. You must use push .
+
+---
+
+## 11.6 The Cutover: Minutes, Not Hours
+
+The cutover for replication is the simplest of the online methods. The data is already there. The replication is already running. The cutover is about stopping writes, letting the last transactions drain, and switching the connection.
+
+**The procedure:**
+
+1. **Stop application writes to the publisher.** Put the application in read-only mode or stop the service that writes to the database.
+
+2. **Wait for the distribution agent to drain the queue.** The replication latency should drop to zero. You can monitor this with Replication Monitor or by querying the distribution database for undelivered commands.
+
+3. **Verify the subscriber is caught up.** Run a row count comparison for a few key tables. Check that the last transaction from the publisher is present on the subscriber.
+
+4. **Update the application connection string to point to the subscriber.**
+
+5. **Resume application writes.**
+
+6. **Clean up replication.** Stop the distribution agent, drop the subscription, drop the publication, and remove the distribution database if it is no longer needed. This is the step people forget. Leaving replication configured after cutover means the publisher is still tracking changes for a subscriber that is no longer being used. It consumes resources and creates confusion.
+
+The cutover window is typically 5–15 minutes, depending on how long it takes to verify synchronization and update the connection string. The replication itself does not add to the downtime—it is already running.
+
+---
+
+## 11.7 When Replication Is the Right Choice (and When It Is Not)
+
+I have used replication for migrations ranging from 50GB to 1TB. It works when the conditions are right.
+
+**Replication is the right choice when:**
+
+- Your database is too large for backup/restore within the downtime window, but not so large that the snapshot takes days.
+- You are migrating to Azure SQL Managed Instance or Azure SQL Database (as a push subscriber).
+- You have a team that understands replication, or you are willing to invest in learning it before the migration.
+- You can tolerate the schema limitations and you have a plan to create the missing objects on the subscriber.
+- Your cutover window is tight (minutes, not hours) and you do not have the infrastructure for distributed AGs.
+
+**Replication is not the right choice when:**
+
+- Your team has never managed replication. The failure modes are subtle and the troubleshooting is time-consuming. Learning replication during a migration is learning under pressure.
+- Your database has tables without primary keys. You need to add them first, which is a schema change.
+- Your application depends heavily on schema objects that replication does not create (foreign keys, indexes, permissions). The manual work on the subscriber adds risk and time.
+- You are migrating to SQL Server on Azure VMs and need zero downtime. Distributed AGs are the better choice for that target.
+- You have more than 30 publications that need continuous replication to Managed Instance. The continuous agent limit will require scheduled agents and introduce latency.
+
+---
+
+## 🧪 Lab 11A: Set Up Transactional Replication for Migration Validation
+
+**Objective:** Configure transactional replication from an on-premises SQL Server to Azure SQL Managed Instance and validate synchronization.
+
+**Prerequisites:**
+- A source SQL Server instance with a test database that has primary keys on all tables.
+- An Azure SQL Managed Instance provisioned.
+- Network connectivity between the source and the Managed Instance (VPN or ExpressRoute).
+- A SQL login on the Managed Instance with `db_owner` on the target database.
+
+**Step 1: Configure the distributor on the source.**
+
+On the source SQL Server, configure the distribution database.
+
+```sql
+-- Run on the source (publisher/distributor)
+USE master;
+EXEC sp_adddistributor @distributor = @@SERVERNAME;
+EXEC sp_adddistributiondb @database = 'distribution';
+```
+
+**Step 2: Create the publication.**
+
+Create a publication for the tables you want to replicate. Start with a small set of tables for the lab.
+
+```sql
+-- Run on the source
+USE YourDatabase;
+EXEC sp_replicationdboption @dbname = 'YourDatabase', @optname = 'publish', @value = 'true';
+
+EXEC sp_addpublication @publication = 'MigrationPub', @status = 'active';
+EXEC sp_addpublication_snapshot @publication = 'MigrationPub';
+
+-- Add articles (tables)
+EXEC sp_addarticle @publication = 'MigrationPub', @article = 'YourTable', @source_object = 'YourTable';
+```
+
+**Step 3: Create the push subscription to Managed Instance.**
+
+```sql
+-- Run on the source
+EXEC sp_addsubscription
+    @publication = 'MigrationPub',
+    @subscriber = 'your-mi.database.windows.net',
+    @destination_db = 'YourTargetDB',
+    @subscription_type = 'Push',
+    @sync_type = 'automatic';
+
+EXEC sp_addpushsubscription_agent
+    @publication = 'MigrationPub',
+    @subscriber = 'your-mi.database.windows.net',
+    @subscriber_db = 'YourTargetDB',
+    @subscriber_security_mode = 0,
+    @subscriber_login = 'repl_user',
+    @subscriber_password = 'YourPassword';
+```
+
+**Step 4: Start the snapshot agent and distribution agent.**
+
+Start the snapshot agent to generate and apply the initial snapshot. Then start the distribution agent to begin replicating changes.
+
+```sql
+-- Start the snapshot agent
+EXEC sp_startpublication_snapshot @publication = 'MigrationPub';
+```
+
+**Step 5: Validate synchronization.**
+
+Insert a row on the source and verify it appears on the subscriber.
+
+```sql
+-- On source
+INSERT INTO YourTable (Id, Name) VALUES (999, 'Test Row');
+
+-- Wait a few seconds, then on subscriber
+SELECT * FROM YourTable WHERE Id = 999;
+```
+
+**Expected output:** The row appears on the subscriber within seconds, confirming that replication is working.
+
+**Step 6: Apply the missing schema objects.**
+
+Create the foreign keys, indexes, and permissions on the subscriber that replication did not create. Test the application against the subscriber.
+
+> **⚠️ WARNING:** Do not assume that replication has created all the schema objects your application needs. Replication creates tables and primary key indexes. Everything else is your responsibility. Validate the schema on the subscriber against the source before cutover.
+
+---
+
+## Chapter Summary
+
+Transactional replication is the middle ground between backup/restore and distributed AGs. It is more flexible than LRS, less complex than DAG, and has its own set of traps that will catch you if you are not prepared.
+
+The SQL Server 2025 encryption change is the new breaking change. If you have a remote distributor without a trusted certificate, replication will fail after upgrade. Fix it before you upgrade.
+
+The prerequisites that matter most: primary keys on every replicated table, SQL Authentication, Azure Storage for the snapshot working directory, and the schema objects that replication does not create. That last one is the one that catches people. Foreign keys, indexes, permissions—they do not replicate. You create them manually.
+
+The cutover is minutes, not hours. Stop writes, drain the queue, verify, switch, clean up. The cleanup step is the one people forget.
+
+**Next chapter:** We will go deep on migrating to Azure SQL Managed Instance—the platform that many of you will choose as your destination. The networking, the storage, the native backup/restore path, the Log Replay Service, and the limitations that will shape your migration plan.
+
+---
+
+## References and Source Notes
+
+- Transactional replication components (Publisher, Distributor, Subscriber) and supportability matrix: Microsoft Learn, Transactional replication with Azure SQL Managed Instance .
+- Azure SQL Database as push subscriber only, schema object replication limitations, and SQL Authentication requirement: Microsoft Learn, Replication to Azure SQL Database .
+- SQL Server 2025 breaking change for replication with remote distributor and certificate requirements: Microsoft Learn, Breaking changes to Database Engine features in SQL Server 2025 .
+- Managed Instance replication limitations including 30 continuous distribution agents, snapshot file cleanup, and failover group reconfiguration: Microsoft Learn, Transactional replication limitations for Managed Instance .
+- Azure Storage Account requirement for snapshot working directory and port 445 NSG rule: Microsoft Learn, Configure transactional replication between Managed Instance and SQL Server .
+- Pull subscription limitation when distributor is Managed Instance and subscriber is not: Microsoft Learn .
+
+**Verification Needed:** The SQL Server 2025 replication breaking change behavior should be verified against your specific OLE DB driver version and certificate configuration. The 30 continuous distribution agent limit on Managed Instance should be verified for your service tier and update policy. Preview feature availability for replication scenarios may change.
+
+---
+
+
