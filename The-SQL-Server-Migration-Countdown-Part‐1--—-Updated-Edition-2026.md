@@ -6,6 +6,586 @@
 
 ---
 
+
+
+**The SQL Server Migration Countdown — Updated Edition**
+
+*A Step-by-Step Playbook for Moving On-Premises Databases to Azure Cloud and Hybrid — Zero-Downtime Migration, FinOps, Azure Arc, and SQL Server 2025 Features Before the 2029 Deadline*
+
+**Author:** Ahsan Kabir  
+**Edition:** 2026–2027 Professional Reference  
+**Publication Date:** November 2026  
+**Publisher:** Independent Professional Reference  
+**Language:** US English  
+**Trim Size:** 7 × 10 inches  
+**Interior:** Black-and-white  
+**Target Audience:** Enterprise database administrators, SQL Server architects, cloud engineers, migration project leaders, CTOs, and FinOps teams
+
+---
+
+## Copyright Page
+
+Copyright © 2026 Ahsan Kabir. All rights reserved.
+
+No part of this publication may be reproduced, distributed, or transmitted in any form or by any means, including photocopying, recording, or other electronic or mechanical methods, without the prior written permission of the author, except in the case of brief quotations embodied in critical reviews and certain other noncommercial uses permitted by copyright law.
+
+**Disclaimer:** This book is provided for informational and educational purposes only. The author and publisher make no representations or warranties of any kind, express or implied, about the completeness, accuracy, reliability, suitability, or availability of the information contained herein. Any reliance you place on such information is therefore strictly at your own risk. Product names, logos, and brands are property of their respective owners. Microsoft, SQL Server, Azure, and related marks are trademarks of Microsoft Corporation. This book is not affiliated with, endorsed by, or sponsored by Microsoft Corporation.
+
+**Technical Verification:** The technical content in this book was verified against Microsoft documentation available as of November 2026. Microsoft products and services evolve rapidly. Readers should verify all time-sensitive claims, feature availability, pricing, and lifecycle dates against current official Microsoft documentation before making business decisions.
+
+**ISBN:** [To be assigned]
+
+**First Edition:** 2026
+
+**10 9 8 7 6 5 4 3 2 1**
+
+---
+
+## Dedication
+
+*To every DBA who has answered a 3:00 AM call and fixed the problem before the business noticed. This book is for you.*
+
+---
+
+## Table of Contents
+
+### Front Matter
+- Foreword: The 2029 Cliff Is Real — Why This Book Exists
+- How to Use This Book — Reading Paths for DBAs, Architects, CTOs, and FinOps Teams
+- The Migration Timeline Wall Chart — SQL Server 2012 → 2025 EoS/ESU Dates at a Glance
+- What's New in SQL Server 2025 & Azure SQL (November 2026) — Quick Reference Card
+- Companion Resources — GitHub Repository, PowerShell Scripts, ARM/Bicep Templates, Azure Portal Quickstarts, and Migration Runbook Templates
+
+---
+
+### Part I — The Burning Platform: Why You Must Migrate Now
+
+**Chapter 1: The End-of-Support Tsunami**
+- 1.1 The Microsoft Support Lifecycle: What "End of Support" Actually Means
+- 1.2 SQL Server 2016: Already Dead, Still Running Everywhere
+- 1.3 Windows Server 2016: The January 2027 Deadline
+- 1.4 SQL Server 2017: The Next Domino to Fall
+- 1.5 The ESU Trap: Why Extended Security Updates Are a Financial Dead End
+- 1.6 The Retirement of On-Premises Monitoring Tools (Early 2027)
+- 1.7 The Compliance and Security Risk of Staying Behind
+- 1.8 The Business Case: Presenting Migration Urgency to the C-Suite
+- Decision Framework: Should You Migrate, Upgrade In-Place, or Extend?
+- Lab 1A: Audit Your SQL Server Estate
+
+**Chapter 2: What's New in SQL Server 2025 — The Migration Incentive**
+- 2.1 Compatibility Level 170: The New Optimizer World
+- 2.2 Optimized Locking: The Feature That Changes Everything
+- 2.3 Optional Parameter Plan Optimization (OPPO)
+- 2.4 Parameter Sensitive Plan (PSP) at Level 170
+- 2.5 DOP Feedback, CE Feedback, and Memory Grant Feedback
+- 2.6 Accelerated Database Recovery (ADR) + tempdb Persistent Version Store
+- 2.7 The New Permissions Model
+- 2.8 Native VECTOR Data Type and AI_GENERATE_EMBEDDINGS
+- 2.9 Resource Governor: Expanded Edition Support
+- Migration Readiness Checklist
+- Lab 2A: Validate SQL Server 2025 Feature Readiness
+
+**Chapter 3: Choosing Your Azure Destination — The Decision That Haunts You for Years**
+- 3.1 The Azure SQL Family: Four Doors, Four Different Rooms
+- 3.2 The Compatibility Question: What Survives Where?
+- 3.3 The Decision Framework I Use with Every Client
+- 3.4 The Platform Comparison That Matters
+- 3.5 The Hybrid Reality: Why Some Databases Must Stay On-Premises
+- 3.6 Licensing: The Variable That Changes the Math
+- 3.7 The SQL Database Container: A Development Tool, Not a Destination
+- The 12-Question Destination Selector
+- Lab 3A: Run a Destination Assessment Against Your Workload
+
+**Chapter 4: The Migration Project Plan — Where Good Intentions Go to Die**
+- 4.1 The Team: Who Actually Needs to Be in the Room?
+- 4.2 The Phased Strategy: Crawl, Walk, Run
+- 4.3 What Microsoft Shipped in 2026 That Changes Your Timeline
+- 4.4 The Risk Matrix: What Actually Goes Wrong
+- 4.5 Success Criteria: What Does "Done" Actually Mean?
+- 4.6 The Runbook: Your Cutover Night Survival Guide
+- Template: The 90-Day Migration Sprint Plan
+- Lab 4A: Build Your Migration Backlog in Azure Boards
+
+---
+
+### Part II — Assessment and Pre-Migration Preparation
+
+**Chapter 5: Estate Discovery and Assessment — Finding the Landmines Before You Step on Them**
+- 5.1 The Assessment Mindset: Assume Nothing, Verify Everything
+- 5.2 The Tools: What They Catch and What They Miss
+- 5.3 The SQL Server 2025 Assessment Items That Nobody Tells You About
+- 5.4 Dependency Mapping: The Work Nobody Wants to Do
+- 5.5 The Migration Readiness Scorecard
+- 5.6 The Hidden Dependencies That DMA Will Never Catch
+- Lab 5A: Run a Complete Estate Assessment with DMA and dbatools
+- Lab 5B: Build Your Migration Readiness Scorecard
+
+**Chapter 6: Performance Baseline and Capacity Planning — The Numbers That Save You From a 3 AM Wake-Up Call**
+- 6.1 Why Averages Lie: The Peak That Kills You
+- 6.2 The Baseline: What to Capture Before You Move
+- 6.3 Translating On-Premises Capacity to Azure: The Mapping That Works
+- 6.4 The Storage Deep Dive: Premium SSD, Premium SSD v2, and Ultra Disk
+- 6.5 The SQL Server 2025 Features That Change Capacity Planning
+- 6.6 Right-Sizing: The Trap of Over-Provisioning and the Risk of Under-Provisioning
+- Lab 6A: Map Your On-Premises Instance to an Azure VM SKU
+- Lab 6B: Calculate Required IOPS for Premium SSD v2 Configuration
+
+**Chapter 7: Schema and Application Compatibility — The Things That Break When You Are Not Looking**
+- 7.1 The Breaking Changes That DMA Catches (And the Ones It Misses)
+- 7.2 The Compatibility Level Decision: Why You Should Not Rush to 170
+- 7.3 The Linked Server Breaking Change Nobody Warned You About
+- 7.4 Application Connection Patterns: The Silent Killer
+- 7.5 Cross-Database Dependencies: The Blocker That Has Not Gone Away
+- 7.6 The SQL Server 2025 Features That Change Application Behavior
+- 7.7 Testing the Application Against the Target: The Protocol
+- Lab 7A: Resolve DMA Breaking Changes in a Test Database
+
+---
+
+### Part III — Zero-Downtime Migration Execution
+
+**Chapter 8: Migration Methodologies Compared — Picking the Bridge That Doesn't Collapse**
+- 8.1 The Five Bridges: An Overview
+- 8.2 Backup and Restore: The Simple Bridge That Sometimes Works
+- 8.3 Azure Database Migration Service: The Managed Path
+- 8.4 Log Replay Service: The Continuous Backup Bridge
+- 8.5 Transactional Replication: The Live Bridge
+- 8.6 Distributed Availability Groups: The Gold Standard
+- 8.7 Azure Site Recovery: The VM-Level Bridge
+- 8.8 The Decision Framework: Matching Method to Workload
+- Decision Framework: Migration Method Selector
+- Lab 8A: Calculate Migration Downtime for Your Database
+
+**Chapter 9: Azure Database Migration Service — The Managed Path, Step by Step**
+- 9.1 What DMS Actually Does (And What It Doesn't)
+- 9.2 The Prerequisites Nobody Reads Until They Fail
+- 9.3 The Step-by-Step: From Portal to Cutover
+- 9.4 The Errors You Will Actually See
+- 9.5 DMS at Scale: When the Portal Is Not Enough
+- 9.6 When DMS Is the Wrong Tool
+- Lab 9A: Migrate a Database to Managed Instance Using DMS
+
+**Chapter 10: Distributed Availability Groups — The Zero-Downtime Bridge (and the Complexity That Comes With It)**
+- 10.1 What a Distributed Availability Group Actually Is
+- 10.2 The Prerequisites That Will Make or Break You
+- 10.3 The SQL Server 2025 Wrinkle: Contained Availability Groups
+- 10.4 The Managed Instance Link: DAG as a Service
+- 10.5 Setting Up the Distributed AG: The Steps That Matter
+- 10.6 The Cutover: The Minute That Matters
+- 10.7 When Not to Use a Distributed AG
+- Lab 10A: Build a Distributed AG Between On-Premises SQL Server and Azure VM
+
+**Chapter 11: Transactional Replication as a Migration Bridge — The Middle Ground That Demands Respect**
+- 11.1 What Transactional Replication Actually Does
+- 11.2 The SQL Server 2025 Breaking Change That Will Bite You
+- 11.3 The Prerequisites That Determine Success
+- 11.4 The Setup: What You Configure and What You Don't
+- 11.5 The Limitations That Will Surprise You
+- 11.6 The Cutover: Minutes, Not Hours
+- 11.7 When Replication Is the Right Choice (and When It Is Not)
+- Lab 11A: Set Up Transactional Replication for Migration Validation
+
+**Chapter 12: Migrating to Azure SQL Managed Instance — The Platform That Feels Like Home (Until It Doesn't)**
+- 12.1 Why Managed Instance Is the Default Choice (and When It Is Not)
+- 12.2 The Networking Reality: VNet Injection and Subnet Sizing
+- 12.3 Storage Tiers: General Purpose vs. Business Critical
+- 12.4 The Migration Paths: Backup/Restore, Log Replay Service, and Azure Arc
+- 12.5 What Does Not Migrate (and What You Must Recreate)
+- 12.6 The SQL Server 2025 Update Policy: What You Get and What You Do Not
+- 12.7 The Cutover: What to Expect and What to Verify
+- Lab 12A: Migrate a Database to Managed Instance Using Log Replay Service
+
+**Chapter 13: Migrating to SQL Server on Azure VMs — The Platform of Last Resort (That Sometimes Isn't)**
+- 13.1 When Azure VMs Are the Right Choice (And When They Are Not)
+- 13.2 VM Sizing: The Memory-to-vCore Ratio That Actually Works
+- 13.3 Storage: The Three Disk Roles and the Traps in Each
+- 13.4 Networking: The Components You Need to Configure
+- 13.5 High Availability: What You Build vs. What You Get
+- 13.6 The Migration Paths: What Works and What Doesn't
+- 13.7 The SQL Server 2025 Wrinkle: What Changes on VMs
+- Lab 13A: Provision and Configure a SQL Server 2025 VM with Premium SSD v2
+
+**Chapter 14: The Cutover Day Playbook — The Minute That Decides Everything**
+- 14.1 The Mindset: Cutover Is Not a Deployment
+- 14.2 T-Minus 30 Days: The Pre-Cutover Checklist
+- 14.3 T-Minus 7 Days: Final Validation and Freeze
+- 14.4 T-Minus 1 Day: The Final Freeze and Communication
+- 14.5 Cutover Hour Zero: The Minute-by-Minute Execution
+- 14.6 The Go/No-Go Criteria: What Actually Stops a Cutover
+- 14.7 The Rollback: When and How to Abort
+- Lab 14A: Build and Execute a Cutover Runbook (Tabletop Exercise)
+
+---
+
+### Part IV — Cost Governance and FinOps
+
+**Chapter 15: Azure SQL Cost Models Demystified — The DBA's Guide to Not Getting Fired by Finance**
+- 15.1 The Two Purchasing Models: vCore and DTU
+- 15.2 Azure Hybrid Benefit: The Single Most Important Lever You Have
+- 15.3 The Service Tier Decision: General Purpose vs. Business Critical
+- 15.4 Azure Reservations: The Commitment Discount That Requires Discipline
+- 15.5 The Hidden Costs Nobody Talks About
+- 15.6 The 3-Year TCO Comparison: ESU vs. Migration
+- 15.7 FinOps in Practice: The Monthly Discipline
+- Lab 15A: Build Your Own 3-Year TCO Model
+
+**Chapter 16: Azure Reservation Strategy and the 2027 Policy Changes — The FinOps Discipline That Saves You From a Budget Disaster**
+- 16.1 What an Azure Reservation Actually Is
+- 16.2 The February 1, 2027 Change: What Actually Happens
+- 16.3 The Savings Plan Alternative: When to Use It Instead of a Reservation
+- 16.4 The Strategy: Reserve the Floor, Flex the Ceiling
+- 16.5 The Instance Pool Optimization
+- 16.6 The Stop/Start Schedule for Non-Production
+- 16.7 The Purchase Decision Framework: What to Do Before February 2027
+- Lab 16A: Model a 3-Year Reservation Plan for a 50-Database Estate
+
+**Chapter 17: FinOps in Practice — The Monthly Discipline That Keeps Your Migration Alive**
+- 17.1 The FinOps Mindset: Cost Is a Non-Functional Requirement
+- 17.2 The Monthly Rhythm: What to Review and When
+- 17.3 The Tagging Strategy: Every Resource Must Have an Owner
+- 17.4 Budgets and Alerts: Early Warning, Not Real-Time Protection
+- 17.5 Right-Sizing: The Continuous Discipline
+- 17.6 The Stop/Start Schedule: The Easiest Savings You Are Not Capturing
+- 17.7 Chargeback and Showback: The Accountability Mechanism
+- Lab 17A: Build an Azure Cost Dashboard with Power BI
+
+**Chapter 18: Azure Arc Fundamentals for SQL Server — The Control Plane for the Databases That Stay Behind**
+- 18.1 What Azure Arc Actually Is (and What It Is Not)
+- 18.2 Why Arc Matters During a Hybrid Migration
+- 18.3 The Features That Matter for Migration
+- 18.4 The Onboarding Process: What You Need Before You Start
+- 18.5 The Arc Migration Path: When to Use It and When Not To
+- 18.6 The Cost Conversation: What Arc Actually Costs
+- Lab 18A: Onboard an On-Premises SQL Server Instance to Azure Arc
+
+**Chapter 19: Unified Monitoring with Azure Monitor and Arc — When the Old Tools Die, You Need a New Nervous System**
+- 19.1 The Retirement That Nobody Planned For
+- 19.2 Extended Events: The Replacement for Profiler
+- 19.3 Azure Monitor: The New Single Pane of Glass
+- 19.4 Database Hub in Microsoft Fabric: The Unified Estate View
+- 19.5 The Monitoring Architecture for a Hybrid Estate
+- 19.6 The Alerting Strategy: From Reactive to Proactive
+- 19.7 The Integration with ITSM: ServiceNow, Jira, PagerDuty
+- Lab 19A: Build a Unified Monitoring Dashboard for a Hybrid SQL Estate
+
+**Chapter 20: Security, Compliance, and Governance with Arc — The Guardrails That Keep You Out of the Audit Finding**
+- 20.1 Why Arc Changes the Security Conversation
+- 20.2 Microsoft Defender for SQL: The Threat Detection Layer
+- 20.3 Azure Policy: The Enforcement Layer
+- 20.4 Best Practices Assessment: The Configuration Baseline
+- 20.5 Microsoft Entra Authentication: The Identity Layer
+- 20.6 The Audit and Compliance Evidence Trail
+- Lab 20A: Enable Defender for SQL and Best Practices Assessment on an Arc-Enabled Instance
+
+**Chapter 21: Patching, Updates, and Lifecycle Management — The Operational Discipline That Outlives the Migration**
+- 21.1 The Patching Dilemma: Who Owns What on Each Platform
+- 21.2 The SQL Server 2025 Update Cadence: What to Expect
+- 21.3 The 2027 Monitoring Retirement: A Patching-Adjacent Deadline
+- 21.4 The Hybrid Patching Strategy: Coordinating Across Platforms
+- 21.5 The ESU Countdown: Keeping Unsupported Instances Secure Until Migration
+- 21.6 Automating Patching with Azure Arc and Automation
+- Lab 21A: Configure Automated Patching for a SQL Server on Azure VM
+
+---
+
+### Part V — Hybrid Cloud Management with Azure Arc
+
+*(Chapters 18–22 are in this section; see above for detailed subsections)*
+
+---
+
+### Part VI — Post-Migration Operations and Optimization
+
+**Chapter 22: Performance Tuning in the Azure Environment — The "It Was Fast On-Premises" Problem**
+- 22.1 The Azure Resource Model: Ceilings, Not Bottlenecks
+- 22.2 The Wait Statistics That Mean Something Different in Azure
+- 22.3 Query Store: The Most Important Tool You Are Not Using Enough
+- 22.4 The SQL Server 2025 Features That Actually Help
+- 22.5 The Storage Tuning That Actually Matters
+- 22.6 The Application Tuning That Azure Demands
+- Lab 22A: Diagnose and Resolve a Post-Migration Performance Regression
+
+**Chapter 23: SQL Server 2025 Feature Validation Post-Migration — Proving You Got What You Paid For**
+- 23.1 The Validation Mindset: Prove It, Don't Assume It
+- 23.2 Validating Optimized Locking
+- 23.3 Validating OPPO
+- 23.4 Validating DOP Feedback and CE Feedback
+- 23.5 The Validation Checklist: What to Run and When
+- 23.6 The Human Review Gate: AI Suggestions Are Not Approvals
+- Lab 23A: Validate All SQL Server 2025 IQP Features on a Migrated Database
+
+**Chapter 24: Vector Search and AI Features Post-Migration — The Newest Capability and the Least Operational Experience**
+- 24.1 What SQL Server 2025 Actually Delivers for Vector Workloads
+- 24.2 The Migration Strategy for Existing Embeddings
+- 24.3 The Iterative Filtering Improvement (and Why It Matters)
+- 24.4 The AI_GENERATE_EMBEDDINGS Function: What It Actually Requires
+- 24.5 The Operational Validation: What to Check After Migration
+- 24.6 When to Use SQL Server Vectors (and When Not To)
+- Lab 24A: Validate Vector Search on a Migrated Database
+
+**Chapter 25: High Availability and Disaster Recovery in Azure — Designing for the Failure You Hope Never Comes**
+- 25.1 The Azure SQL HA/DR Landscape: What You Get and What You Build
+- 25.2 Failover Groups: The DR Option That Does Not Require Connection String Changes
+- 25.3 The Azure VM DR Story: Always On Availability Groups and Site Recovery
+- 25.4 The Query Store Enhancement for Readable Secondaries
+- 25.5 The DR Testing Protocol: What to Test and When
+- Lab 25A: Configure a Failover Group for Azure SQL Managed Instance
+
+**Chapter 26: Automation, DevOps, and Infrastructure as Code — From DBA to Platform Engineer**
+- 26.1 Why Infrastructure as Code Matters for Migration
+- 26.2 The Toolchain: ARM, Bicep, Terraform, and SqlPackage
+- 26.3 The CI/CD Pipeline: From Commit to Production
+- 26.4 The Azure SQL Database Container: Local Development and CI/CD
+- 26.5 Policy as Code: Enforcing Governance Through Automation
+- 26.6 The Migration-Specific Automation: Assessment and Deployment
+- Lab 26A: Deploy an Azure SQL Database Using Bicep and GitHub Actions
+
+---
+
+### Part VII — Capstone Projects and Industry Case Studies
+
+**Chapter 27: Case Study — Financial Services Migration (The Double-Entry Ledger That Could Not Fail)**
+- 27.1 The Architecture: Why This Was Not a Simple Lift-and-Shift
+- 27.2 The Migration Execution: What Went According to Plan
+- 27.3 What Went Wrong (Because Something Always Does)
+- 27.4 The FinOps Outcome: What the Bill Looked Like
+- 27.5 The Lessons for Your Financial Services Migration
+
+**Chapter 28: Case Study — Healthcare Hybrid Migration (The Data That Cannot Leave the Building)**
+- 28.1 The Architecture: A Split That Had to Be Defensible
+- 28.2 The Migration Execution: What Went According to Plan
+- 28.3 What Went Wrong (The Compliance Surprise)
+- 28.4 The SQL Server 2025 Wrinkle: Update Policy and Feature Availability
+- 28.5 The Lessons for Your Healthcare Migration
+
+**Chapter 29: Case Study — E-Commerce Platform Modernization (The Black Friday That Did Not Break the Budget)**
+- 29.1 The Architecture: Why Not Everything Goes to the Same Tier
+- 29.2 The Serverless Strategy: The Cold Start Problem and How We Solved It
+- 29.3 The Inventory Reservation Pattern: The Problem That Kills Flash Sales
+- 29.4 The FinOps Outcome: What Black Friday Actually Cost
+- 29.5 The Lessons for Your E-Commerce Migration
+
+**Chapter 30: Career Mastery and Technical Strategy — The DBA Who Survives the AI Transition**
+- 30.1 The Four-Layer Skill Stack
+- 30.2 The 2027 Career Reality: What the Market Is Telling Us
+- 30.3 The Migration as a Career Opportunity
+- 30.4 The Anti-Patterns: What Not to Do
+- 30.5 The Action Plan: What to Do in the Next 90 Days
+
+**Chapter 31: Capstone Lab — The End-to-End Migration Project**
+- 31.1 The Scenario: What You Are Migrating
+- 31.2 Phase 1: Assessment and Planning (Days 1–3)
+- 31.3 Phase 2: Target Provisioning and Configuration (Days 4–5)
+- 31.4 Phase 3: Migration Execution (Days 6–8)
+- 31.5 Phase 4: Cutover Execution (Day 9)
+- 31.6 Phase 5: Post-Migration Validation (Days 10–11)
+- 31.7 Phase 6: FinOps and Governance (Days 12–13)
+- 31.8 Phase 7: Final Report and Lessons Learned (Day 14)
+- 31.9 The Capstone Deliverables Checklist
+- 31.10 The Final Word
+
+---
+
+
+
+- **Appendix A:** SQL Server EoS/ESU Timeline Reference (2012–2029)
+- **Appendix B:** Azure SQL Service Comparison Matrix (DB vs. MI vs. VM vs. Fabric SQL) — Updated November 2026
+- **Appendix C:** SQL Server 2025 Feature Availability by Platform (On-Prem, VM, MI, Azure SQL DB)
+- **Appendix D:** Azure VM Sizing Guide for SQL Server Workloads
+- **Appendix E:** PowerShell and T-SQL Migration Scripts Library
+- **Appendix F:** Azure CLI and Bicep Templates for SQL Infrastructure
+- **Appendix G:** FinOps Calculation Worksheets and Reservation Modeling
+- **Appendix H:** Azure Monitor KQL Queries for SQL Diagnostics
+- **Appendix I:** Migration Runbook and Cutover Checklist Templates
+- **Appendix J:** SQL Server 2025 DMV Reference (New Permissions Model)
+- **Appendix K:** Glossary of Azure and SQL Server Migration Terms
+- **Appendix L:** References, Microsoft Documentation Links, and Further Reading
+- **Index**
+- **About the Author**
+
+
+---
+
+## Foreword: The 2029 Cliff Is Real — Why This Book Exists
+
+I have been migrating SQL Server databases for fifteen years. I have seen every failure mode, every shortcut that seemed like a good idea at the time, and every migration that succeeded because someone did the unglamorous work of assessment, testing, and validation.
+
+This book exists because of a date: 2029.
+
+If you are running SQL Server 2016, extended security updates end in July 2029. If you are running SQL Server 2017, the clock is already ticking toward October 2027. And if you are running Windows Server 2016, the January 2027 deadline is not a warning. It is the door closing.
+
+I have watched organizations wait until the last possible moment and then pay a premium for emergency migrations that could have been planned eighteen months earlier. I have watched compliance teams discover unsupported software during audits and issue findings that could have been avoided. I have watched DBAs work sixteen-hour days for six weeks because nobody captured the baseline before cutover.
+
+This book is the playbook I wish every one of those organizations had read before they started.
+
+It is not a marketing brochure. It is not a theory book. It is the practical, step-by-step guide that I use in my own consulting practice, written for the people who actually have to do the work: the DBA, the migration lead, the application owner, the cloud architect, and the FinOps partner.
+
+If you are reading this in 2026 or 2027, you are already behind if you have not started. That is not meant to scare you. It is meant to give you the urgency you need to prioritize this work. The migration will not happen by itself. The deadline will not move. The only variable is whether you execute it on your terms or someone else's.
+
+Let's get to work.
+
+— Ahsan Kabir, November 2026
+
+---
+
+## How to Use This Book — Reading Paths for DBAs, Architects, CTOs, and FinOps Teams
+
+This book is designed to be read in three ways, depending on your role and your immediate needs.
+
+**The Full Read (Recommended for Migration Leads)**
+Read from Chapter 1 to Chapter 31 in sequence. The book is structured as a project life cycle: the burning platform, the assessment, the execution, the optimization, the governance, and the capstone. Each chapter builds on the previous one. The case studies in Part VII reference the frameworks and decisions from earlier chapters. Reading in sequence gives you the complete picture.
+
+**The DBA's Shortcut (For Database Administrators and Engineers)**
+If you are responsible for executing the migration, start with Chapters 5, 6, 7, and 8. That is the assessment, baseline, compatibility, and method selection. Then jump to the chapter that matches your target platform: Chapter 12 for Managed Instance, Chapter 13 for Azure VMs, or Chapter 11 for replication-based migrations. Read Chapter 14 (cutover) before you plan your cutover night. Read Chapter 23 (feature validation) after you migrate.
+
+**The Executive Read (For CTOs, CIOs, and FinOps Leads)**
+Read Chapters 1, 3, 4, 15, 16, and 17. That is the burning platform, the destination decision, the project plan, and the financial model. The technical chapters are for your team. These chapters are for the decisions you need to make and the budget you need to approve. The case studies in Part VII will show you what successful migrations look like in financial services, healthcare, and e-commerce.
+
+**The Trainer's Guide (For Teams Running Internal Workshops)**
+Each chapter ends with a lab, a checklist, or a decision framework. Use them. The labs are designed to be run in a test environment. The checklists are designed to be adapted to your organization. The decision frameworks are designed to be used in team discussions. The book is not just a reference. It is a training curriculum.
+
+---
+
+## The Migration Timeline Wall Chart — SQL Server 2012 → 2025 EoS/ESU Dates at a Glance
+
+This chart is designed to be printed and pinned to the wall of your war room. It is a visual reminder that the clock is not abstract.
+
+**SQL Server 2012**
+- Extended support ends: July 2022
+- Extended Security Updates: July 2022 → July 2025
+- Status: End of ESU. No supported path.
+
+**SQL Server 2014**
+- Extended support ends: July 2024
+- Extended Security Updates: July 2024 → July 2027
+- Status: ESU available. Final year of ESU.
+
+**SQL Server 2016**
+- Extended support ends: July 2026
+- Extended Security Updates: July 2026 → July 2029
+- Status: ESU available. First year of ESU.
+
+**SQL Server 2017**
+- Extended support ends: October 2027
+- Extended Security Updates: October 2027 → October 2030 (estimated)
+- Status: ESU will be available. Plan migration before October 2027.
+
+**SQL Server 2019**
+- Extended support ends: February 2030 (estimated)
+- Extended Security Updates: Not yet announced
+- Status: Supported. Plan migration before 2030.
+
+**SQL Server 2022**
+- Extended support ends: January 2033 (estimated)
+- Status: Supported. No immediate action required.
+
+**SQL Server 2025**
+- Extended support ends: TBD (expected 2035+)
+- Status: Supported. Current release.
+
+**Windows Server 2016**
+- Extended support ends: January 12, 2027
+- Extended Security Updates: Available through January 2032 (three annual renewals after Year 3)
+- Status: ESU available. The OS deadline is January 2027.
+
+**Windows Server 2019**
+- Extended support ends: January 2029
+- Extended Security Updates: Available through January 2034 (estimated)
+- Status: Supported. Plan OS upgrade before 2029.
+
+---
+
+## What's New in SQL Server 2025 & Azure SQL (November 2026) — Quick Reference Card
+
+This section is the "cheat sheet" for the features that matter most for migration. Each entry includes the feature name, the platform availability, the prerequisite, and the validation query.
+
+**Optimized Locking (TID + LAQ)**
+- Platform: SQL Server 2025 (OFF by default on-premises), Azure SQL Database (ON), Managed Instance (update policy dependent)
+- Prerequisite: ADR enabled. RCSI enabled for full LAQ benefit.
+- Validation: `DATABASEPROPERTYEX('YourDB', 'IsOptimizedLockingOn')` = 1
+
+**OPPO (Optional Parameter Plan Optimization)**
+- Platform: SQL Server 2025, Azure SQL Database, Managed Instance
+- Prerequisite: Compatibility level 170
+- Validation: Multiple plans for `WHERE col = @p OR @p IS NULL` queries in Query Store
+
+**PSP (Parameter Sensitive Plan)**
+- Platform: SQL Server 2022+, Azure SQL Database, Managed Instance
+- Prerequisite: Compatibility level 160+
+- Validation: `sys.query_store_plan_feedback` entries
+
+**DOP Feedback**
+- Platform: SQL Server 2025, Azure SQL Database, Managed Instance
+- Prerequisite: Compatibility level 160+, Query Store enabled
+- Validation: `sys.query_store_plan_feedback` feature_desc = 3
+
+**CE Feedback**
+- Platform: SQL Server 2025, Azure SQL Database, Managed Instance
+- Prerequisite: Compatibility level 160+ (expressions at 170)
+- Validation: `sys.query_store_plan_feedback` feature_desc = 1
+
+**Memory Grant Feedback**
+- Platform: SQL Server 2017+, Azure SQL Database, Managed Instance
+- Prerequisite: Compatibility level 140+, Query Store enabled
+- Validation: `sys.query_store_plan_feedback` feature_desc = 2
+
+**Native VECTOR Data Type**
+- Platform: SQL Server 2025 (preview), Azure SQL Database (GA), Fabric SQL (GA)
+- Prerequisite: `PREVIEW_FEATURES` enabled (SQL Server 2025 only)
+- Validation: `sys.columns` where `system_type_name` = 'vector'
+
+**DiskANN Vector Indexes**
+- Platform: SQL Server 2025 (preview), Azure SQL Database (GA)
+- Prerequisite: Latest vector index version, minimum 100 rows
+- Validation: `sys.indexes` where `type_desc` like '%VECTOR%'
+
+**VIEW SERVER PERFORMANCE STATE**
+- Platform: SQL Server 2025, Azure SQL Database, Managed Instance
+- Prerequisite: Replaces `VIEW SERVER STATE` for DMV access
+- Validation: Search scripts for `VIEW SERVER STATE` and update
+
+**Azure SQL Database Container (Public Preview)**
+- Platform: Local Docker container
+- Prerequisite: Docker Desktop or container runtime
+- Validation: `docker run mcr.microsoft.com/mssql/server:2025-latest`
+
+---
+
+## Companion Resources
+
+**GitHub Repository**
+The companion GitHub repository for this book includes:
+- All PowerShell and T-SQL scripts from the labs
+- ARM and Bicep templates for infrastructure provisioning
+- Migration runbook templates
+- Assessment queries and scorecard templates
+- KQL queries for Azure Monitor
+
+**Azure Portal Quickstarts**
+- Azure SQL Managed Instance provisioning guide
+- Azure SQL Database provisioning guide
+- Azure Arc-enabled SQL Server onboarding guide
+- Azure Monitor workbook templates
+
+**Migration Runbook Templates**
+- 90-Day Migration Sprint Plan
+- Cutover Runbook Template
+- Rollback Procedure Template
+- Post-Migration Validation Checklist
+
+**How to Access**
+The companion resources are available at the URL provided in the book's back matter. The author maintains the repository and updates it as Microsoft releases new features and documentation.
+
+---
+
+**End of Front Matter**
+
+---
+
+**Front Matter is complete and ready for review. Reply PROCEED to generate Appendix A (EoS/ESU Timeline Reference), or send revision notes.**
+
+---
+
 ## 1.1 The Microsoft Support Lifecycle: What "End of Support" Actually Means
 
 Let me tell you what I have seen in the field. A DBA calls me on a Tuesday afternoon. His voice is calm but tight. "Ahsan, we are still on SQL Server 2016. Microsoft says support ended. But the server is running fine. Why should we panic?"
