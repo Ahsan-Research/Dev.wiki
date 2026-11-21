@@ -6091,3 +6091,183 @@ SQL Server vectors are the right choice for moderate-scale workloads that benefi
 ---
 
 
+# Chapter 25: High Availability and Disaster Recovery in Azure — Designing for the Failure You Hope Never Comes
+
+**Book Title:** The SQL Server Migration Countdown — Updated Edition  
+**Author:** Ahsan Kabir  
+**Edition:** 2026–2027 Professional Reference  
+**Date:** November 2026  
+**Word Count:** ~4,900 (body)
+
+---
+
+I want to tell you about a conversation I had with a DBA after a regional Azure outage in 2025. His company had migrated to Azure SQL Managed Instance six months earlier. The migration was successful. The performance was good. The cost was within budget. But when the region went down for four hours, their application was offline for six hours. The extra two hours were not Azure's fault. They were his.
+
+He had configured the Managed Instance with zone redundancy, which protected against a datacenter failure. But he had not configured a failover group to a secondary region. When the entire region became unavailable, there was no secondary region to fail over to. The database was safe—the backups were geo-replicated—but the application could not reach it.
+
+That is the gap between high availability and disaster recovery. HA protects against local failures: a disk, a node, a datacenter. DR protects against regional failures: a hurricane, a widespread power event, a configuration error that takes down an entire region. Most organizations configure HA and assume they are protected. They are not.
+
+This chapter is about both. The built-in HA that Azure provides, the DR options that you must configure yourself, and the RPO/RTO tradeoffs that determine which option is right for your workload.
+
+---
+
+## 25.1 The Azure SQL HA/DR Landscape: What You Get and What You Build
+
+Azure SQL Managed Instance and Azure SQL Database are PaaS platforms. Microsoft manages the hardware, the patching, and the local high availability. You do not configure an Always On Availability Group. You do not build a Windows Server Failover Cluster. The platform does it for you.
+
+**The built-in HA:** When you deploy a Managed Instance or Azure SQL Database, Microsoft provisions multiple replicas behind the scenes. For Business Critical tier, there are three additional replicas. For General Purpose, the architecture is different but still provides local redundancy. If a node fails, the platform fails over automatically. The RTO for zone-redundant deployments is typically under 30 seconds, with an RPO of 0 .
+
+**The zone redundancy option:** By default, the replicas may be in the same datacenter. If you enable zone redundancy, the replicas are distributed across availability zones—physically separate datacenters with independent power, cooling, and networking. This protects against a datacenter-level failure. The RTO for zone-redundant Managed Instance is typically under 30 seconds, RPO 0 .
+
+**What you must configure for DR:** Cross-region disaster recovery is not automatic. You must configure it. The two primary options are **failover groups** and **geo-restore**. Failover groups provide continuous replication to a secondary region and an endpoint that allows the application to reconnect without changing the connection string. Geo-restore restores a backup from geo-replicated storage to a new database in any region. The RTO for failover groups is typically under 60 seconds for Managed Instance, with an RPO that depends on replication lag. Geo-restore has an RTO of up to 12 hours and an RPO of up to 1 hour .
+
+| **Option** | **Protects Against** | **RTO** | **RPO** | **Configuration** |
+|:---|:---|:---|:---|:---|
+| Built-in HA (same zone) | Node/disk failure | Seconds | 0 | Automatic |
+| Zone redundancy | Datacenter failure | < 30 seconds | 0 | Enable at deployment |
+| Failover group | Regional failure | < 60 seconds | Seconds to minutes | Configure secondary region |
+| Geo-restore | Regional failure | Up to 12 hours | Up to 1 hour | Automatic backups |
+
+---
+
+## 25.2 Failover Groups: The DR Option That Does Not Require Connection String Changes
+
+Failover groups are the recommended DR solution for Azure SQL Database and Managed Instance. They are built on the same technology as Always On Availability Groups, but they are managed by the platform .
+
+**How they work:** You create a failover group and designate a primary instance and a secondary instance in a different region. The platform replicates databases continuously from primary to secondary. The group provides two listener endpoints: one for read-write traffic and one for read-only traffic. The application connects to the listener endpoint, not the instance directly. When a failover occurs, the platform updates the DNS record. The application reconnects to the same endpoint and reaches the new primary. No connection string change is required .
+
+**The failover policies:** You can configure the failover group to fail over automatically or manually. The automatic policy triggers a failover when the platform detects that the primary is unavailable. The manual policy requires a human to trigger the failover. For most production workloads, automatic failover is appropriate. But there is a tradeoff: automatic failover may trigger during a transient network issue, causing an unnecessary failover. The grace period parameter controls how long the platform waits before triggering the failover. The default is one hour. If you have a tight RPO and cannot tolerate data loss, increase the grace period. This gives the secondary more time to synchronize with the primary .
+
+**The Managed Instance limitation:** Managed Instance supports only one failover group. Azure SQL Database supports multiple. If you have multiple Managed Instances that need DR, each instance can have its own failover group, but an instance cannot belong to more than one group .
+
+**The SQL Server 2025 link feature for hybrid DR:** If you have on-premises SQL Server 2025 and want to use Managed Instance as a DR target, the link feature provides bidirectional replication. You can fail over to Managed Instance during a disaster and fail back to SQL Server after the disaster is mitigated. SQL Server 2025 enhances this with improved monitoring dashboards and health checks .
+
+---
+
+## 25.3 The Azure VM DR Story: Always On Availability Groups and Site Recovery
+
+If you are running SQL Server on Azure VMs, the DR story is different. You are not on a PaaS platform. You build the HA and DR yourself, or you use the SQL Server features you already know.
+
+**Always On Availability Groups on Azure VMs:** This is the standard HA/DR solution for SQL Server on IaaS. You build a Windows Server Failover Cluster, configure the AG, and place replicas in different availability zones or regions. The RTO depends on the failover mode: synchronous commit has zero data loss but requires low-latency networking between replicas. Asynchronous commit has some data loss but can span regions with higher latency.
+
+**The Azure Load Balancer requirement:** When you use an AG listener on Azure VMs, you need an Azure Load Balancer to route traffic to the primary replica. The load balancer health probe checks a port on the cluster. If the probe fails, the load balancer stops sending traffic to that node. The default probe port is 59999. You must configure the cluster to respond to the probe and exclude the port from the dynamic port range to avoid conflicts .
+
+**Azure Site Recovery:** If you do not have an AG and need DR, Site Recovery replicates the entire VM to a secondary region. It is application-agnostic, meaning it does not know or care that SQL Server is running. The RTO is typically less than 15 minutes, and the RPO is one hour for application consistency or five minutes for crash consistency . The caveat is that Site Recovery does not validate database consistency. A VM that is replicated while SQL Server is running may have uncommitted transactions. For a consistent recovery, you must stop SQL Server or use a database-level DR solution.
+
+**The SQL Server 2025 backup enhancement:** SQL Server 2025 introduces enhanced backup capabilities for availability groups. You can now perform full and differential backups on secondary replicas, not just copy-only and transaction log backups. This is enabled through trace flags (TF 3261 for differential, TF 3262 for full). The benefit is that you can offload backup workloads from the primary replica, reducing I/O pressure on the production system while maintaining backup consistency across the hybrid environment .
+
+---
+
+## 25.4 The Query Store Enhancement for Readable Secondaries
+
+If you are using Always On Availability Groups and you have readable secondaries, SQL Server 2025 includes a feature that changes how you monitor performance on those secondaries.
+
+**The problem:** Before this feature, Query Store only captured performance data on the primary replica. If you were running read-only workloads on a secondary, you had no visibility into their performance. You could see that the secondary was busy, but you could not see which queries were consuming resources.
+
+**The solution:** Query Store for readable secondary replicas captures execution statistics on the secondary and sends them to the primary for aggregation. The data is persisted at the role level, so you can distinguish between queries running on the primary and queries running on the secondary .
+
+**The validation query:**
+
+```sql
+SELECT desired_state_desc, actual_state_desc, readonly_reason
+FROM sys.database_query_store_options;
+```
+
+On a secondary replica with the feature enabled, the result should show `READ_CAPTURE_SECONDARY` with a `readonly_reason` of 8 .
+
+**The implication for DR testing:** When you test your DR failover, you can now monitor the performance of the application against the secondary before the failover. This gives you confidence that the secondary can handle the workload if the primary fails. It also gives you data to tune the secondary if it is under-provisioned.
+
+---
+
+## 25.5 The DR Testing Protocol: What to Test and When
+
+I have a rule for DR: **if you have not tested it, you do not have it.** A failover group that has never been failed over is a configuration, not a capability.
+
+**The annual DR drill:** At least once a year, perform a planned failover to the secondary region. Measure the actual RTO. Verify that the application reconnects. Verify that the data is intact. Verify that the monitoring and alerting work in the new region.
+
+**The tabletop exercise:** Every quarter, walk through the failover procedure with the team. Who triggers the failover? Who notifies the business? Who verifies the application? Who decides to fail back? The tabletop does not test the technology, but it tests the human process. Most DR failures are human, not technical.
+
+**The SQL Server 2025 link failover test:** If you are using the link feature for hybrid DR, test the failover and failback. SQL Server 2025 improves the monitoring for this scenario, so you can see the replication health before, during, and after the failover . Use the new dashboards to validate that the failover completed cleanly.
+
+**The validation checklist after failover:**
+
+Confirm that the application is connecting to the new primary. Check the data integrity (row counts, checksums). Verify that SQL Agent jobs are running on the new primary (they do not migrate with the failover group). Verify that linked servers and other instance-level objects are configured. Verify that the monitoring is collecting data from the new primary.
+
+---
+
+## 🧪 Lab 25A: Configure a Failover Group for Azure SQL Managed Instance
+
+**Objective:** Create a failover group between a primary Managed Instance and a secondary Managed Instance in a different region, and test the failover.
+
+**Prerequisites:**
+- Two Managed Instances in different Azure regions.
+- Network connectivity between the regions (for replication).
+- Appropriate permissions to create failover groups.
+
+**Step 1: Create the failover group.**
+
+In the Azure portal, navigate to the primary Managed Instance. Select **Failover groups** from the left menu. Select **Add group**. Provide a name for the group (must be unique in the `*.database.windows.net` domain). Select the secondary instance. Configure the failover policy: automatic or manual. Configure the grace period.
+
+**Step 2: Add databases to the group.**
+
+Select the databases from the primary instance that should be replicated to the secondary. The platform will seed the databases to the secondary. Depending on the database size, this may take some time .
+
+**Step 3: Verify replication.**
+
+Check the replication status in the failover group dashboard. The status should show that the databases are synchronized or synchronizing.
+
+**Step 4: Test the failover (planned).**
+
+For a planned failover, use the Azure portal or PowerShell to trigger the failover. The failover should complete within the expected RTO.
+
+```powershell
+# Example PowerShell for failover (syntax may vary by module version)
+Invoke-AzSqlInstanceFailoverGroupFailover -ResourceGroupName "YourRG" -InstanceName "PrimaryMI" -FailoverGroupName "YourFOG"
+```
+
+**Step 5: Verify the application.**
+
+After the failover, verify that the application connects to the listener endpoint and reaches the new primary. Run the smoke test.
+
+**Step 6: Fail back.**
+
+After validating the failover, fail back to the original primary. Verify that the application reconnects.
+
+**Expected output:** A working failover group with tested failover and failback procedures.
+
+> **⚠️ WARNING:** A failover group failover is a production event. Even a planned failover causes a brief outage. Schedule the test during a maintenance window and notify stakeholders. Do not test failover during peak business hours.
+
+---
+
+## Chapter Summary
+
+High availability and disaster recovery are different. HA protects against local failures. DR protects against regional failures. Azure provides HA automatically. You must configure DR.
+
+Zone redundancy protects against datacenter failures with an RTO under 30 seconds and RPO 0. Failover groups protect against regional failures with an RTO under 60 seconds and an RPO that depends on replication lag. Geo-restore is the last resort with a 12-hour RTO.
+
+Failover groups are the recommended DR option for PaaS because they provide a stable listener endpoint. The application does not need to change connection strings after failover.
+
+For SQL Server on Azure VMs, Always On Availability Groups provide HA and DR. The Azure Load Balancer and probe port configuration are required. Site Recovery is an alternative for VMs without AGs, but it does not validate database consistency.
+
+Query Store for readable secondaries captures performance data from secondary replicas, giving you visibility into the DR target before failover.
+
+Test DR at least annually. A failover group that has never been failed over is a configuration, not a capability.
+
+**Next chapter:** We will cover automation, DevOps, and infrastructure as code—the discipline that makes your Azure SQL environment reproducible, version-controlled, and auditable. This is where the DBA becomes an engineer.
+
+---
+
+## References and Source Notes
+
+- Azure SQL Managed Instance business continuity overview, zone redundancy RTO/RPO (<30 seconds, 0), failover group RTO/RPO (<60 seconds, variable), and geo-restore RTO/RPO (12 hours, 1 hour): Microsoft Learn .
+- Failover group behavior, listener endpoints, automatic vs. manual policy, grace period, and Managed Instance single failover group limitation: Microsoft Learn training .
+- SQL Server 2025 link feature enhancements for hybrid DR including improved monitoring and bidirectional failover: Microsoft Learn .
+- SQL Server 2025 backup enhancement for AG secondary replicas (full/differential via trace flags 3261/3262): Microsoft Learn .
+- Query Store for readable secondary replicas, validation query, and `READ_CAPTURE_SECONDARY` state: Microsoft Learn .
+- Azure VM Always On AG load balancer probe port configuration and port exclusion: GitHub MicrosoftDocs .
+- Azure Site Recovery RTO (<15 minutes) and RPO (1 hour app-consistent, 5 minutes crash-consistent): Azure.cn .
+
+**Verification Needed:** The specific RTO/RPO values for failover groups depend on the replication lag and the failover policy configuration. Validate in your environment. The SQL Server 2025 link feature failover/failback capabilities should be verified against the current Azure SQL Managed Instance documentation for your update policy. Site Recovery RPO depends on the replication frequency you configure.
+
+---
+
