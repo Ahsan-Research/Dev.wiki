@@ -1735,12 +1735,6 @@ The SQL Server 2025 features—Optimized Locking, ADR, and Query Store for reada
 
 # Chapter 7: Schema and Application Compatibility — The Things That Break When You Are Not Looking
 
-**Book Title:** The SQL Server Migration Countdown — Updated Edition  
-**Author:** Ahsan Kabir  
-**Edition:** 2026–2027 Professional Reference  
-**Date:** November 2026  
-**Word Count:** ~4,700 (body)
-
 ---
 
 I want to tell you about a conversation I had with a developer last month. He was confident. "Our app is pure ORM," he said. "Entity Framework. No stored procedures. No raw SQL. Migration will be easy."
@@ -2011,4 +2005,258 @@ Test the application against the target before you cut over. Connectivity, smoke
 **Verification Needed:** The linked server encryption change behavior may vary depending on the OLE DB driver version installed and the specific certificate configuration. Test in a controlled environment before upgrading production instances. Preview feature availability (cross-database queries in Hyperscale) is subject to change; verify current status before relying on it for production planning.
 
 ---
+# Chapter 8: Migration Methodologies Compared — Picking the Bridge That Doesn't Collapse
+
+---
+
+I want to tell you about a decision that cost a client three weeks of sleepless nights. They had a 4TB database. They chose backup and restore as their migration method. The backup took six hours. The copy to Azure took fourteen hours. The restore took eight hours. That is twenty-eight hours of downtime for a database that could only tolerate four.
+
+They knew the database size. They knew the downtime tolerance. They did not connect the two numbers until the cutover window was already booked and the business was already notified.
+
+This chapter is about connecting those numbers before you commit. Migration methodology is not a technical preference. It is a calculation based on database size, downtime tolerance, transaction volume, and the operational complexity your team can actually handle.
+
+I have used every method in this chapter. I have seen each one succeed and each one fail. The difference is never the tool. It is whether the team matched the tool to the workload.
+
+---
+
+## 8.1 The Five Bridges: An Overview
+
+There are five primary migration methods for moving SQL Server workloads to Azure. Each is a bridge between your on-premises source and your Azure target. Some bridges are fast but disruptive. Some are slow but invisible. Some are complex but precise.
+
+**Backup and Restore** is the simplest. You take a backup, copy it to Azure, and restore it. The downtime equals the time to take the final backup, copy it, and restore it. For a small database, this is minutes. For a large one, it is hours or days.
+
+**Azure Database Migration Service (DMS)** is the managed path. It orchestrates the migration for you, using either offline mode (downtime required) or online mode (minimal downtime with continuous sync) . It supports SQL Server to Azure SQL Database, Azure SQL Managed Instance, and SQL Server on Azure VMs.
+
+**Log Replay Service (LRS)** is the backup-based continuous sync method for Azure SQL Managed Instance. You upload backups to Azure Blob Storage, and the service restores them continuously. It is not a live replication technology—it is a backup chain replay. But it enables near-zero downtime for databases that can tolerate the backup frequency .
+
+**Transactional Replication** is a live replication technology. You set up the on-premises server as a publisher and the Azure target as a subscriber. Changes flow continuously. The cutover window is measured in minutes, not hours.
+
+**Distributed Availability Groups (DAG)** is the gold standard for zero downtime. It bridges two availability groups—one on-premises, one in Azure—and replicates changes synchronously or asynchronously. The cutover is a controlled failover, not a data copy .
+
+There is a sixth method that is not a data migration method at all: **Azure Site Recovery**. It replicates the entire VM, not the database. It is for lift-and-shift migrations of SQL Server on Azure VMs, and it has different tradeoffs than the database-level methods .
+
+---
+
+## 8.2 Backup and Restore: The Simple Bridge That Sometimes Works
+
+Let me start with the method everyone knows. Backup and restore is the baseline. Every DBA understands it. Every DBA has done it. And for the right workload, it is perfectly adequate.
+
+**How it works:** Take a full backup of the source database. Copy the backup file to Azure Blob Storage (or directly to the target VM). Restore the database on the target. Update the application connection string. Done.
+
+**When it works:** Small databases (under 100GB). Generous downtime windows (weekend cutovers). Development and test environments. Databases that are read-only or have minimal transaction volume during the migration window.
+
+**When it fails:** Large databases (the copy and restore time exceeds the downtime window). Business-critical databases with tight SLAs. Databases with continuous transaction flow that cannot be stopped for hours.
+
+**The trap:** The backup file size is not the same as the database size. A 1TB database with compression might produce a 200GB backup. But the copy time depends on network bandwidth, and the restore time depends on the target storage performance. I have seen a 500GB backup take twelve hours to copy over a VPN connection that was sharing bandwidth with production traffic.
+
+**The calculation you must do before choosing this method:**
+
+- Backup time = database size / backup throughput (typically 100–200 MB/s per core)
+- Copy time = backup file size / network throughput (ExpressRoute or VPN)
+- Restore time = backup file size / restore throughput (target storage IOPS and throughput)
+- Total downtime = backup time + copy time + restore time + validation time
+
+If that total exceeds your downtime window, backup and restore is not your method.
+
+---
+
+## 8.3 Azure Database Migration Service: The Managed Path
+
+Azure DMS is Microsoft's managed orchestration service for database migrations. It handles the plumbing—connecting to the source, reading the backup or transaction log, writing to the target—so you do not have to build the pipeline yourself.
+
+The current version of DMS (Azure portal) supports online migration to Azure SQL Managed Instance and SQL Server on Azure VMs, and offline migration to Azure SQL Database . It does not support assessment or SKU recommendation in the portal version—you need to use DMA or Azure Migrate for those . It also does not migrate logins or support TDE-encrypted databases in the portal version .
+
+**When DMS is the right choice:** You are migrating to Managed Instance or SQL Server on Azure VMs. You want a managed service that handles the orchestration. You have a moderate number of databases (5–50) and you want to use PowerShell or Azure CLI for automation .
+
+**When DMS is not the right choice:** You are migrating to Azure SQL Database and need online migration (DMS portal does not support it). You have TDE-encrypted databases. You need to migrate logins along with databases. You have a very large estate and need more control over the pipeline.
+
+**The DMS gotcha that catches people:** DMS uses existing backups. It does not take backups for you . You need to provide the backup files in a network share or Azure Storage account. The backup files must be in a format DMS can read—full backups, differential backups, and transaction log backups, but not multiple backups appended to a single media set . If your backup strategy produces a different format, you need to adjust it before migration.
+
+**The other gotcha:** DMS requires the source login to have `sysadmin` or `CONTROL SERVER` permissions if the target is Managed Instance or SQL Server on Azure VMs . If you are in a locked-down environment where nobody has `sysadmin`, you need to plan for a temporary permission grant or a different method.
+
+---
+
+## 8.4 Log Replay Service: The Continuous Backup Bridge
+
+Log Replay Service is a specific tool for a specific target: Azure SQL Managed Instance. It does not work for Azure SQL Database or SQL Server on Azure VMs.
+
+**How it works:** You take backups on the source SQL Server. You copy the backup files to an Azure Blob Storage account. LRS monitors the Blob Storage account and restores the backups to Managed Instance in `NORECOVERY` mode. The database is not accessible during migration—it is in a restoring state .
+
+You can run LRS in two modes:
+
+**Autocomplete mode** is for passive workloads. You generate the entire backup chain in advance, upload all files, and start LRS. It restores everything and brings the database online automatically when the last backup is restored .
+
+**Continuous mode** is for active workloads. You upload the initial backup chain, start LRS, and continue uploading transaction log backups as the workload runs. LRS periodically scans the Blob Storage folder and restores new files. When you are ready to cut over, you stop the workload, take a final log backup, upload it, verify it is restored, and trigger the manual cutover .
+
+**The critical limitation:** Once LRS brings the database online, you cannot resume the restore process. If you need to restore more backups after cutover, you must delete the database and start over . This means your cutover decision is final. There is no "rollback by restoring a later log backup." Your rollback plan must be to revert to the source, not to continue replaying logs to the target.
+
+**When LRS is the right choice:** You are migrating to Azure SQL Managed Instance. You have active workloads that need continuous sync. Your backup strategy already produces transaction log backups on a regular cadence. You can tolerate the database being inaccessible during migration (it is in restoring state until cutover).
+
+**When LRS is not the right choice:** You are migrating to Azure SQL Database or SQL Server on Azure VMs. You need the target database to be readable during migration. You cannot produce transaction log backups frequently enough to meet your RPO.
+
+---
+
+## 8.5 Transactional Replication: The Live Bridge
+
+Transactional replication is not a migration tool. It is a data distribution technology that happens to work for migration. The distinction matters because replication has its own operational overhead and failure modes that you need to understand before you commit.
+
+**How it works:** You configure the on-premises SQL Server as a publisher, with a distributor (which can be on the same server or a separate one). You configure the Azure target as a subscriber. The snapshot agent takes an initial snapshot of the published articles and applies it to the subscriber. The log reader agent reads the transaction log on the publisher and writes transactions to the distribution database. The distribution agent moves those transactions to the subscriber .
+
+For migration, you set up replication, let it synchronize, validate that the subscriber is caught up, then stop the application, let the final transactions replicate, and switch the connection string. The cutover window is typically minutes—just enough time to stop writes, verify replication is caught up, and switch.
+
+**When replication is the right choice:** You have a moderate-sized database (100GB–1TB) with continuous transaction flow. You need a cutover window measured in minutes, not hours. Your team has experience with replication (this is not a technology to learn during a migration). You can tolerate the operational overhead of replication agents.
+
+**When replication is not the right choice:** You have a very large database (the initial snapshot takes too long). You have schema changes during the migration (replication requires careful handling of DDL). You have a team that has never managed replication before (the failure modes are subtle and the troubleshooting is time-consuming).
+
+**The replication trap that catches people:** The initial snapshot. Replication takes a snapshot of the published articles and applies it to the subscriber. For a 500GB database, that snapshot generation and application can take hours or days. During that time, the publisher is accumulating transactions in the distribution database. If the snapshot takes longer than your distribution database retention period, you will need to reinitialize. Plan the snapshot timing carefully.
+
+---
+
+## 8.6 Distributed Availability Groups: The Gold Standard
+
+If zero downtime is a hard requirement, distributed availability groups are the answer. They are also the most complex method. I am not going to pretend otherwise.
+
+**How it works:** You have an existing availability group on-premises. You create an availability group on Azure (either on SQL Server on Azure VMs or on Azure SQL Managed Instance via the link feature). You create a distributed availability group that spans both availability groups. The on-premises AG is the global primary. The Azure AG is the forwarder. Changes replicate from the global primary to the forwarder .
+
+For SQL Server 2025, the link feature to Azure SQL Managed Instance has been enhanced with better monitoring, improved performance, and support for two-way replication (SQL Server 2022 and 2025) . This means you can fail over to Azure SQL Managed Instance and fail back to SQL Server after the migration is complete or the disaster is mitigated.
+
+**When DAG is the right choice:** You have an existing Always On Availability Group. You need true zero downtime (sub-minute cutover). You are migrating to SQL Server on Azure VMs or Azure SQL Managed Instance. You have the networking and domain infrastructure to support it (WSFC, certificates, endpoints) .
+
+**When DAG is not the right choice:** You do not have an existing AG (you can create one, but that adds complexity). You are migrating to Azure SQL Database (DAG is not supported). You do not have the operational maturity to manage AGs and distributed AGs. The networking complexity (VPN or ExpressRoute, domain trust, endpoint certificates) exceeds your team's capacity.
+
+**The DAG prerequisite that people miss:** The instance name for the global primary (source) must match the instance name for the forwarder (target) if you want to use automatic seeding. If the names are different, you must use manual seeding and manually add any additional database files in the future . This is a small detail with large operational consequences.
+
+---
+
+## 8.7 Azure Site Recovery: The VM-Level Bridge
+
+Azure Site Recovery is not a database migration tool. It is a VM replication tool. It replicates the entire virtual machine—OS, SQL Server binaries, databases, everything—from on-premises to Azure.
+
+**How it works:** You install the Site Recovery Mobility agent on the source VM. It replicates changes to a cache storage account in Azure. When you are ready to fail over, Site Recovery creates the target VM from the replicated data and starts it. The SQL Server instance comes up exactly as it was on-premises, because it is the same VM image.
+
+**When Site Recovery is the right choice:** You are migrating SQL Server on Azure VMs (not PaaS). You want to preserve the exact OS configuration, including third-party agents and registry settings. You have a lift-and-shift mandate with minimal changes. Your RTO can tolerate the VM boot and SQL Server startup time.
+
+**When Site Recovery is not the right choice:** You are migrating to Azure SQL Database or Managed Instance (Site Recovery does not apply). You want a database-level migration with validation and tuning. You have a large number of VMs and need a more automated approach.
+
+**The Site Recovery trap:** Site Recovery replicates at the block level. It does not validate database consistency. A database that is replicated while SQL Server is running may have uncommitted transactions or torn pages. You must stop SQL Server or put the database in a consistent state before the final failover. The RPO for Site Recovery is typically one hour for application consistency and five minutes for crash consistency . If you need a lower RPO, use a database-level method.
+
+---
+
+## 8.8 The Decision Framework: Matching Method to Workload
+
+Now let me give you the framework I use to choose. It is not a flowchart. It is a set of questions, and the answers point to the method.
+
+| **Question** | **If Yes** | **If No** |
+|:---|:---|:---|
+| Do you have an existing Always On Availability Group? | Consider DAG for zero downtime | DAG adds complexity; consider other methods |
+| Is the target Azure SQL Database? | Backup/restore or DMS offline only (DAG, LRS, replication not supported) | Target supports online methods |
+| Is the target Azure SQL Managed Instance? | DMS online, LRS, or Managed Instance link (DAG) | Target supports VM or SQL DB methods |
+| Is the database larger than 1TB? | Avoid backup/restore unless downtime window is very large | Backup/restore may be viable |
+| Can you tolerate hours of downtime? | Backup/restore is simplest | Need online method (DMS, LRS, replication, DAG) |
+| Can you tolerate minutes of downtime? | Replication or DAG | Backup/restore or DMS offline may work if window is generous |
+| Can you tolerate zero downtime? | DAG only | Other methods require at least a brief write freeze |
+| Does your team have replication experience? | Replication is viable | Avoid replication; operational overhead is high |
+| Does your team have AG/DAG experience? | DAG is viable | Avoid DAG; networking complexity is high |
+| Do you need to migrate logins along with databases? | DMS portal does not support it; use scripting or another method | DMS portal is viable |
+
+---
+
+## 📋 Decision Framework: Migration Method Selector
+
+I promised you a decision framework. Here it is in narrative form, because a table cannot capture the nuance.
+
+**Start with the target.** If you are moving to Azure SQL Database, your online options are limited. Backup and restore (offline) or DMS offline are your choices unless you are in the Hyperscale cross-database preview and have validated it. If you are moving to Managed Instance, DMS online, LRS, and the Managed Instance link (DAG) are all viable. If you are moving to SQL Server on Azure VMs, all methods are available, including DAG and Site Recovery.
+
+**Then look at database size and downtime tolerance together.** A 50GB database with a four-hour window can use backup and restore. A 500GB database with a four-hour window needs an online method. A 4TB database with a four-hour window needs DAG or replication with a carefully planned cutover. Do the math before you commit.
+
+**Then look at your team's operational maturity.** DAG and replication are not technologies you learn during a migration. They have failure modes that require experience to diagnose. If your team has never managed replication, choosing replication for a migration is choosing to learn under pressure. That is not a recipe for success.
+
+**Finally, look at the rollback plan.** Every method has a different rollback story. Backup and restore: restore the backup to the source if needed. DMS: the source is untouched, so rollback is reverting the connection string. LRS: the database is in restoring state until cutover; after cutover, rollback means deleting the target and restarting. Replication: the source is untouched; rollback is stopping replication and reverting the connection string. DAG: the source AG is intact; rollback is reverting the failover. Choose a method whose rollback you can execute under pressure.
+
+---
+
+## 🧪 Lab 8A: Calculate Migration Downtime for Your Database
+
+**Objective:** Use the downtime formula to determine which migration method is viable for a representative database.
+
+**Prerequisites:**
+- Database size in GB.
+- Backup throughput from your source (MB/s).
+- Network throughput to Azure (MB/s from ExpressRoute or VPN).
+- Target restore throughput (MB/s, based on target storage).
+- Acceptable downtime window (from the business stakeholder).
+
+**Step 1: Calculate backup/restore downtime**
+
+```powershell
+# Inputs (replace with your values)
+$dbSizeGB = 500
+$backupThroughputMBps = 150
+$networkThroughputMBps = 100
+$restoreThroughputMBps = 120
+$validationTimeMinutes = 30
+
+# Calculations
+$backupTimeMinutes = ($dbSizeGB * 1024) / $backupThroughputMBps / 60
+$copyTimeMinutes = ($dbSizeGB * 1024) / $networkThroughputMBps / 60
+$restoreTimeMinutes = ($dbSizeGB * 1024) / $restoreThroughputMBps / 60
+
+$totalDowntimeMinutes = $backupTimeMinutes + $copyTimeMinutes + $restoreTimeMinutes + $validationTimeMinutes
+
+Write-Host "Backup time: $backupTimeMinutes minutes"
+Write-Host "Copy time: $copyTimeMinutes minutes"
+Write-Host "Restore time: $restoreTimeMinutes minutes"
+Write-Host "Total downtime: $totalDowntimeMinutes minutes"
+```
+
+**Step 2: Compare to downtime window**
+
+If total downtime exceeds the acceptable window, backup/restore is not viable. Move to an online method.
+
+**Step 3: Estimate LRS or replication cutover time**
+
+For online methods, the downtime is the time to:
+- Stop application writes.
+- Let the final transactions replicate (typically seconds to minutes, depending on lag).
+- Verify the target is caught up.
+- Switch the connection string.
+- Run the smoke test.
+
+For a well-tuned replication or LRS setup, this is typically 5–15 minutes. For DAG, it is 1–5 minutes.
+
+**Step 4: Document the decision**
+
+Create a record: Database name, size, calculated backup/restore downtime, acceptable window, chosen method, rationale.
+
+**Expected output:** A documented method selection based on actual numbers, not assumptions.
+
+> **⚠️ WARNING:** The throughput values in this lab are estimates. Measure your actual backup throughput, network throughput, and target restore throughput before relying on the calculation. Network congestion, storage throttling, and concurrent workloads can reduce throughput by 50% or more.
+
+---
+
+## Chapter Summary
+
+Migration methodology is a calculation, not a preference. The five bridges—backup/restore, DMS, LRS, replication, and DAG—each have a range of workloads where they work and a range where they fail.
+
+Backup and restore is simple but slow. DMS is managed but has limitations (no online to Azure SQL Database, no TDE, no login migration). LRS is continuous but target-specific (Managed Instance only) and irreversible after cutover. Replication is live but operationally complex. DAG is zero-downtime but requires existing AG infrastructure and networking maturity.
+
+The decision framework starts with the target, then the database size and downtime tolerance, then the team's operational maturity, then the rollback plan. Do the math before you commit. Choose a method whose failure modes you can diagnose at 3 AM.
+
+**Next chapter:** We will go deep on Azure Database Migration Service—the setup, the configuration, the cutover procedure, and the troubleshooting steps for the errors that will inevitably appear. This is the hands-on execution chapter for the most common managed migration path.
+
+---
+
+## References and Source Notes
+
+- Azure DMS overview, supported scenarios, and limitations (no assessment, no SKU recommendation, no login migration, no TDE in portal): Microsoft Learn, What is Azure Database Migration Service .
+- DMS PowerShell/CLI automation, prerequisites including `sysadmin`/`CONTROL SERVER` permissions, and backup file requirements: Microsoft Learn, Migrate databases at scale using Azure PowerShell/CLI .
+- Log Replay Service overview, autocomplete vs. continuous mode, and the irreversible cutover limitation: Microsoft Learn, Log Replay Service overview .
+- Distributed availability group migration, prerequisites including instance name matching for automatic seeding, and WSFC/domain requirements: Microsoft Learn, Use Distributed AG to Migrate Availability Group .
+- SQL Server 2025 link feature enhancements for Managed Instance including two-way replication and improved monitoring: GitHub, Extended capabilities to the cloud .
+- Azure Site Recovery RTO/RPO for SQL Server and application-consistent vs. crash-consistent replication: Microsoft Learn, Set up disaster recovery for SQL Server with Azure Site Recovery .
+
+**Verification Needed:** Azure DMS portal feature limitations (no assessment, no SKU recommendation, no login migration, no TDE) should be verified against current Microsoft documentation before finalizing migration plans. LRS behavior after cutover (cannot resume restore) is documented but confirm in your target environment. DAG requirements for Managed Instance link (SQL Server 2025 update policy) should be verified for your specific configuration.
+
+---
+
 
