@@ -4507,3 +4507,223 @@ Chargeback and showback create accountability. Start with showback, then move to
 - Azure Hybrid Benefit disable requirement before stopping managed instances: Microsoft Learn Managed Instance Well-Architected (cited in Chapter 16).
 
 **Verification Needed:** The 80% coverage and 95% utilization targets are practitioner guidance, not Microsoft requirements. Adjust based on your organization's risk tolerance. The specific automation approach for stop/start schedules should be tested in your environment before relying on it for production cost control. Chargeback processes must be aligned with your finance team's accounting practices.
+
+---
+
+# Chapter 18: Azure Arc Fundamentals for SQL Server — The Control Plane for the Databases That Stay Behind
+
+**Book Title:** The SQL Server Migration Countdown — Updated Edition  
+**Author:** Ahsan Kabir  
+**Edition:** 2026–2027 Professional Reference  
+**Date:** November 2026  
+**Word Count:** ~5,000 (body)
+
+---
+
+I want to tell you about a client who had a simple problem with a complicated solution. They had forty-seven SQL Server instances. Thirty-one were migrating to Azure. Sixteen were staying on-premises because of regulatory data residency requirements. The sixteen were not going anywhere. But the compliance team still wanted them governed. The security team still wanted them patched. The DBA team still wanted to know if they were healthy.
+
+The client asked me: "Do we buy another on-premises monitoring tool, or do we just accept that we have two separate management worlds?"
+
+I told them there was a third option. Azure Arc.
+
+That conversation happened three years ago. Since then, Azure Arc-enabled SQL Server has become the default answer for every hybrid migration I work on. Not because it is perfect. Because it is the only way to manage on-premises SQL Server instances from the same control plane you use for Azure.
+
+This chapter is about Azure Arc for SQL Server. Not the marketing overview. The practical guide to what it does, what it does not do, and how to use it during the migration window when you have one foot in each world.
+
+---
+
+## 18.1 What Azure Arc Actually Is (and What It Is Not)
+
+Let me state this clearly because there is a lot of confusion about Arc. **Azure Arc is not a migration tool.** It does not move your data. It does not create a Managed Instance. It does not replace your backup strategy.
+
+Azure Arc is a **control plane**. It projects your on-premises SQL Server instances into Azure Resource Manager so that you can manage them using Azure tools, Azure Policy, Microsoft Defender for Cloud, and Azure Monitor . The database stays on-premises. The data stays on-premises. Only the management metadata and telemetry flow to Azure.
+
+Think of it like this. Before Arc, your on-premises SQL Server was invisible to Azure. It was a server in a rack somewhere. You managed it with SSMS, PerfMon, and whatever on-premises monitoring tool you had. After Arc, that same server appears in the Azure portal as a resource. You can apply policies to it. You can see its security posture in Defender for Cloud. You can run best practices assessments from the portal. The server did not move. But its management experience did.
+
+**What Arc is not:** It is not a replacement for Managed Instance. If your goal is to migrate to a PaaS platform, Arc is a stepping stone, not a destination. It is also not free. There is a cost for the Arc-enabled SQL Server service, though for many organizations, the management benefits outweigh the cost.
+
+---
+
+## 18.2 Why Arc Matters During a Hybrid Migration
+
+The migration window is the messiest part of any hybrid cloud journey. You have some databases in Azure, some on-premises, and some in the process of moving. The last thing you need is two separate management stacks.
+
+Azure Arc solves this in three ways.
+
+**Unified inventory.** Every Arc-enabled SQL Server instance appears in the Azure portal alongside your Azure SQL resources. You can see them all in one view . For the DBA who has been managing on-premises servers with SSMS and Azure with the portal, this is a significant quality-of-life improvement.
+
+**Unified governance.** Azure Policy can be applied to Arc-enabled servers the same way it is applied to Azure resources. If you have a policy that requires TDE to be enabled on all SQL Server instances, that policy can now cover the on-premises instances too . For compliance teams, this is the difference between "we think it is compliant" and "we can prove it is compliant."
+
+**Unified monitoring.** Azure Monitor can collect telemetry from Arc-enabled SQL Server instances. You can build dashboards that show the health of your entire estate, regardless of where the database lives . This is particularly valuable during migration, when you need to compare source and target performance side by side.
+
+**The SQL Server 2025 enhancement.** SQL Server 2025 improves the Arc integration with better telemetry, enhanced security features, and better integration with Microsoft Fabric for unified data governance . If you are migrating to SQL Server 2025 on-premises or on Azure VMs, the Arc experience is better than it was on earlier versions.
+
+---
+
+## 18.3 The Features That Matter for Migration
+
+I am going to focus on the Arc features that are directly relevant to a migration project. Not the full feature list. The ones that solve problems you will actually encounter.
+
+**Best Practices Assessment.** This is the feature I use most. It runs a series of checks against your SQL Server instance and database configuration, comparing them against Microsoft's recommended practices. The assessment can take a few minutes to an hour and may cause up to 5-10% CPU impact on the server, so schedule it appropriately .
+
+During migration, the Best Practices Assessment is useful for two things. First, it identifies configuration drift on the source that you might want to fix before migrating. Second, it validates that the target environment is configured correctly after cutover. The assessment rules were expanded in SQL Server 2025 to cover modern hybrid architectures .
+
+**Migration readiness.** When your SQL Server instance is Arc-enabled, the Azure portal becomes a migration hub. The portal can assess your instance for migration readiness, identify potential blockers, and recommend a target Managed Instance configuration based on your workload characteristics . This assessment happens automatically every weekend, but you can trigger it manually at any time.
+
+The migration readiness assessment is not a replacement for the DMA assessment from Chapter 5. It is a complementary view. DMA gives you the detailed compatibility report. Arc gives you the portal-integrated readiness status and the migration path.
+
+**Pay-as-you-go billing.** This is the feature that surprises people. Arc-enabled SQL Server supports a pay-as-you-go billing model for SQL Server software licensing . Instead of buying licenses up front, you pay monthly based on usage, tracked through Azure Cost Management. For organizations that are uncertain about their long-term on-premises footprint, this can be a useful bridge. SQL Server 2025 allows you to select the pay-as-you-go billing option during setup .
+
+**Microsoft Entra authentication.** SQL Server 2025 supports Microsoft Entra ID authentication for Arc-enabled instances . This means you can use centralized identity management, multifactor authentication, and managed identities for your on-premises SQL Server. For organizations that are standardizing on Entra ID, this eliminates a separate authentication silo.
+
+**Microsoft Defender for Cloud.** Arc-enabled SQL Server can be protected by Defender for Cloud, which provides threat detection and security recommendations . During migration, this gives you a consistent security posture across source and target. After migration, it gives you a way to protect the instances that stayed behind.
+
+---
+
+## 18.4 The Onboarding Process: What You Need Before You Start
+
+Onboarding a SQL Server instance to Azure Arc is not complicated, but it has prerequisites. I am going to list them in the order they cause failures.
+
+**Prerequisite 1: The server must be running a supported version.** SQL Server 2014 and later are supported. Only 64-bit versions are supported. The operating system must be Windows 10/11, Windows Server 2016 or later, Ubuntu 20.04, RHEL 8, or SLES 15 .
+
+**Prerequisite 2: The server must have network connectivity to Azure.** The Arc agent communicates outbound to Azure endpoints. If your server is behind a firewall that blocks outbound HTTPS, the onboarding will fail. Work with your network team to allow the required endpoints.
+
+**Prerequisite 3: You need the right permissions.** The user or service principal performing the onboarding needs the Azure Connected Machine Onboarding role, plus the Microsoft.AzureArcData/register/action permission, and read/write permissions on the HybridCompute machines extensions .
+
+**Prerequisite 4: The resource providers must be registered.** Before you onboard the first server, you need to register the Microsoft.AzureArcData and Microsoft.HybridCompute resource providers in your subscription .
+
+**Prerequisite 5: The host machine must have PowerShell.** The onboarding script uses PowerShell. If you are on Linux, there is a shell script equivalent.
+
+**The onboarding steps:**
+
+The portal generates an onboarding script. You run the script on the server. The script installs the Azure Connected Machine agent and the SQL Server extension. The server appears in the Azure portal as an Arc-enabled SQL Server resource.
+
+The SQL Server extension is what does the actual work. It collects inventory and database metadata and uploads it to Azure every hour. It runs as Local System by default, but you can configure it to run with least privilege using the NT Service\SQLServerExtension account .
+
+---
+
+## 18.5 The Arc Migration Path: When to Use It and When Not To
+
+I need to be honest about the Arc migration experience. It is convenient. It is also relatively new. It is not the right path for every migration.
+
+**When Arc migration is the right choice:**
+
+You are already using Azure Arc for governance. If your SQL Server instances are already Arc-enabled, the migration path through the portal is natural. You get the integrated assessment, target selection, and migration execution without leaving the Azure portal .
+
+You want a guided experience. The Arc migration path includes Microsoft Copilot integration. You can chat with Copilot to compare migration methods, understand assessments, and monitor progress . For teams that are new to migration, this guidance is valuable.
+
+You are migrating to Azure SQL Managed Instance. The Arc migration path is specifically designed for Managed Instance targets. It is not for Azure SQL Database or SQL Server on Azure VMs.
+
+**When Arc migration is not the right choice:**
+
+You are not already using Arc. Setting up Arc just for migration adds a step that may not be necessary. The DMA assessment and the DMS migration path from Chapters 5 and 9 are more direct.
+
+You need fine-grained control over the migration method. The Arc path is guided. If you need to use a specific method (distributed AGs, replication, LRS), you will likely need to configure it outside the Arc portal experience.
+
+You have a large estate and need automation. The Arc portal experience is designed for guided, interactive migration. For hundreds of databases, you will want the PowerShell or CLI automation from Chapter 9.
+
+**The Arc migration assessment is automatic.** Once your instance is Arc-enabled, the portal discovers the instance and generates readiness reports every weekend. You can trigger assessments manually at any time . The assessment evaluates feature compatibility, identifies blockers, and recommends a right-sized Managed Instance configuration.
+
+---
+
+## 18.6 The Cost Conversation: What Arc Actually Costs
+
+I need to address the cost because it is the question every CFO asks. Azure Arc-enabled SQL Server is not free.
+
+The cost depends on what you are using it for. The pay-as-you-go billing model for SQL Server software is the most visible cost. If you choose this model, you pay monthly for the SQL Server license based on usage, tracked through Azure Cost Management .
+
+If you are using Arc only for management (inventory, best practices assessment, Defender for Cloud), the cost is different. Microsoft charges for the Arc-enabled SQL Server service, but the pricing is designed to be competitive with on-premises management tools. For many organizations, the consolidation of management tools offsets the Arc cost.
+
+**The FinOps angle:** During migration, Arc can actually save money. If you are using pay-as-you-go billing for the instances that are waiting to migrate, you are not buying licenses you will only need for a few months. You pay for what you use, then migrate and stop paying when the instance is decommissioned.
+
+**The trap:** Do not enable Arc on every instance without a plan. The cost scales with the number of instances. If you have hundreds of SQL Server instances, the Arc cost can be significant. Enable Arc on the instances that need governance, and leave the rest alone until they are ready to migrate.
+
+---
+
+## 🧪 Lab 18A: Onboard an On-Premises SQL Server Instance to Azure Arc
+
+**Objective:** Configure Azure Arc for a SQL Server instance and validate that it appears in the Azure portal.
+
+**Prerequisites:**
+- A SQL Server instance running on a supported OS (Windows Server 2016 or later, or supported Linux).
+- An Azure subscription with the Microsoft.AzureArcData and Microsoft.HybridCompute resource providers registered.
+- A user or service principal with the Azure Connected Machine Onboarding role and the required permissions.
+- Outbound network connectivity from the server to Azure.
+
+**Step 1: Register the resource providers.**
+
+In the Azure portal, go to your subscription. Select Resource providers. Search for Microsoft.AzureArcData and Microsoft.HybridCompute. Register both.
+
+```powershell
+# Or use PowerShell
+Register-AzResourceProvider -ProviderNamespace Microsoft.AzureArcData
+Register-AzResourceProvider -ProviderNamespace Microsoft.HybridCompute
+```
+
+**Step 2: Generate the onboarding script.**
+
+In the Azure portal, search for "Azure Arc." Select "SQL Server." Select "Add." Choose "Connect SQL Server to Azure Arc." Follow the wizard to generate the onboarding script. Download the script.
+
+**Step 3: Run the onboarding script on the server.**
+
+Copy the script to the target server. Open PowerShell as Administrator. Run the script. The script installs the Azure Connected Machine agent and the SQL Server extension.
+
+```powershell
+# The script will look something like this (do not copy this exactly; use the generated script)
+& .\OnboardingScript.ps1
+```
+
+**Step 4: Verify the connection.**
+
+After the script completes, go to the Azure portal. Navigate to Azure Arc > SQL Server. The instance should appear in the list. It may take a few minutes for the extension to report inventory.
+
+**Step 5: Run a best practices assessment.**
+
+Select the Arc-enabled SQL Server resource. In the left pane, select "Best practices assessment." Configure the assessment schedule. Run the assessment manually for the first time.
+
+```powershell
+# You can also trigger the assessment via Azure CLI
+az connectedmachine extension invoke --name "Microsoft.AzureArcData.SQLServerExtension" --machine-name "YourServer" --resource-group "YourRG" --method "RunBestPracticesAssessment"
+```
+
+**Step 6: Review the results.**
+
+The assessment results appear in the portal. Review the findings. Identify any configuration issues that need to be addressed before migration.
+
+**Expected output:** A SQL Server instance that appears in the Azure portal as an Arc-enabled resource, with a completed best practices assessment and a migration readiness report.
+
+> **⚠️ WARNING:** The onboarding script installs an agent on your production server. Test the onboarding on a non-production instance first. Verify that the agent does not interfere with your existing monitoring or security tooling.
+
+---
+
+## Chapter Summary
+
+Azure Arc is a control plane, not a migration tool. It projects on-premises SQL Server instances into Azure Resource Manager so you can manage them with Azure tools.
+
+During a hybrid migration, Arc provides unified inventory, governance, and monitoring across on-premises and Azure resources. The Best Practices Assessment identifies configuration issues. The migration readiness assessment evaluates compatibility and recommends a target configuration.
+
+Onboarding requires a supported SQL Server version, network connectivity to Azure, the right permissions, and registered resource providers. The onboarding script installs the Azure Connected Machine agent and the SQL Server extension.
+
+Arc migration is the right choice if you are already using Arc for governance and want a guided experience. It is not the right choice for every migration, especially if you need fine-grained control or automation at scale.
+
+Arc is not free. The cost depends on the features you use. Enable it selectively, with a plan for which instances need governance and which do not.
+
+**Next chapter:** We will go deep on unified monitoring with Azure Monitor and Arc—the retirement of on-premises monitoring tools in early 2027, the migration path to Azure Monitor, and the dashboards that give you a single view of your hybrid SQL estate.
+
+---
+
+## References and Source Notes
+
+- Azure Arc-enabled SQL Server overview, unified management experience, and SQL Server 2025 enhancements: Microsoft Learn, Simplify management with Azure Arc-enabled SQL Server .
+- Best Practices Assessment features, schedule, CPU impact, and SQL Server 2025 expanded rules: Microsoft Learn .
+- Migration readiness assessment, automatic weekend discovery, manual trigger, and Copilot integration: Microsoft Learn, Migrate using Azure Arc .
+- Onboarding prerequisites, permissions, and resource provider registration: Microsoft Learn .
+- Supported SQL Server versions and operating systems: Microsoft Learn, SQL Server enabled by Azure Arc overview .
+- Pay-as-you-go billing and SQL Server 2025 setup option: Microsoft Learn .
+- Microsoft Entra authentication and Defender for Cloud integration: Microsoft Learn .
+- Extension service least privilege configuration: GitHub, SQL Server enabled by Azure Arc security overview .
+
+**Verification Needed:** Azure Arc pricing for SQL Server should be verified against the current Azure pricing calculator for your region. The migration readiness assessment availability may vary by SQL Server version and update policy. Copilot integration in the Arc migration experience is relatively new; verify availability in your subscription before relying on it.
+
+---
+
