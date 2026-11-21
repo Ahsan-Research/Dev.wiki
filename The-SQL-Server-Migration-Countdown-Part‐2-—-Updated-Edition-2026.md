@@ -254,3 +254,119 @@ The audit evidence is a deliverable, not an afterthought. Document the controls 
 
 ---
 
+# Chapter 29: Case Study — E-Commerce Platform Modernization (The Black Friday That Did Not Break the Budget)
+
+**Book Title:** The SQL Server Migration Countdown — Updated Edition  
+**Author:** Ahsan Kabir  
+**Edition:** 2026–2027 Professional Reference  
+**Date:** November 2026  
+**Word Count:** ~4,700 (body)
+
+---
+
+I want to start this chapter with a number that keeps e-commerce CTOs awake at night: 100x. That is the traffic multiplier between a normal Tuesday and Black Friday for a mid-sized online retailer. The database that handles 200 transactions per second on a quiet afternoon needs to handle 20,000 transactions per second when the deals go live. And it needs to do it without overselling inventory, without double-charging customers, and without the cloud bill destroying the margin on every discounted item.
+
+This case study is a composite. The architecture, the challenges, and the lessons are drawn from multiple e-commerce migrations I have worked on. The specific numbers and names are illustrative. But the patterns are real, and they are the patterns that determine whether your Black Friday is a success or a disaster.
+
+The client was a multi-channel retailer with a SQL Server 2016 database running their order management and inventory system. The database was 800GB. The workload was classic OLTP: high transaction volume, heavy read activity on product catalog and inventory, and a checkout process that had to be ACID-compliant or customers would be charged for items that were already sold out. The target was Azure SQL Database, using serverless for the catalog and reporting workloads, and provisioned General Purpose for the transactional core. The migration was completed in September, eight weeks before Black Friday. That timing was deliberate, and it was the most important decision in the project.
+
+---
+
+## 29.1 The Architecture: Why Not Everything Goes to the Same Tier
+
+The first instinct for many e-commerce migrations is to put everything on the same Azure SQL Database tier. It is simpler. It is easier to manage. It is also a recipe for either over-provisioning (paying for peak capacity all year) or under-provisioning (crashing on Black Friday).
+
+The architecture we used split the workload by access pattern.
+
+**The transactional core**—orders, payments, inventory reservations—went to Azure SQL Database General Purpose, provisioned at 8 vCores. This tier does not auto-pause. It does not scale down to zero. It runs continuously at a predictable cost. The reason is simple: the checkout process cannot tolerate cold starts. A serverless database that has been idle for an hour takes seconds to resume. Seconds of latency during checkout means abandoned carts and lost revenue.
+
+**The product catalog** went to Azure SQL Database Serverless, with a minimum of 1 vCore and a maximum of 16. The catalog is read-heavy and the access pattern is bursty. During normal hours, it scales down. During promotional events, it scales up automatically. The cold-start latency is acceptable for catalog browsing because the application caches the most popular queries in Redis. If the database takes two seconds to resume after a pause, the cache absorbs the request. If the cache misses, the user sees a slightly slower page load, not a failed checkout.
+
+**The reporting and analytics workload** went to a separate serverless database, with a minimum of 0.5 vCores and a maximum of 8. This database is used by the merchandising team to analyze sales trends and by the finance team to reconcile orders. It does not need to be available during checkout. It can pause during the night. It can scale up during the morning reporting window. The cost savings compared to a provisioned database are substantial, and the performance impact is acceptable for internal users.
+
+**The elastic pool** was used for the multi-tenant aspects of the platform—the seller accounts, the storefront configurations, the per-tenant customization data. There are hundreds of small databases, each serving a single seller. An elastic pool shares compute across all of them. The noisy-neighbor problem is real, but the resource governor in Azure SQL Database provides a level of isolation that is sufficient for this workload. The cost per tenant is a fraction of what it would be with individual provisioned databases.
+
+---
+
+## 29.2 The Serverless Strategy: The Cold Start Problem and How We Solved It
+
+I want to spend time on serverless because it is the feature that makes the economics of e-commerce migration work, and it is also the feature that causes the most problems if you do not understand its behavior.
+
+**The cold start problem:** When a serverless database is paused, the first connection attempt triggers a resume. The resume takes time—typically a few seconds, but it can be longer if the database is large or the platform is busy. During the resume, connections fail or time out. If your application does not handle this gracefully, users see errors.
+
+**The solution we used:** We did not rely on the application to handle cold starts. We relied on the cache. The product catalog queries that are most frequently accessed—the home page, the category pages, the search results for popular terms—are cached in Redis with a short TTL (time to live). When the catalog database is paused, the cache serves the requests. When a cache miss occurs and the database is resuming, the application waits with a short timeout and retries. The user sees a slightly slower page, not an error.
+
+**The warm-up schedule:** For known promotional events—Black Friday, Cyber Monday, flash sales—we configured a schedule that prevents the database from pausing during the event window. The serverless database has a `min_vcores` setting and a `auto_pause_delay` setting. During the event, we set `auto_pause_delay` to -1, which disables auto-pausing. After the event, we set it back to 60 minutes. This is a manual process, but it is scripted and scheduled. The cost of running at minimum capacity during the event is negligible compared to the cost of a failed checkout.
+
+**The performance validation:** Before Black Friday, we ran a load test against the serverless database with the auto-pause disabled and the maximum vCores set to the expected peak. The test simulated 10,000 concurrent users browsing the catalog. The database scaled up as expected. The latency was acceptable. The cost for the test window was a few hundred dollars. That was the insurance policy.
+
+---
+
+## 29.3 The Inventory Reservation Pattern: The Problem That Kills Flash Sales
+
+The most dangerous part of an e-commerce migration is not the read workload. It is the inventory reservation logic during a flash sale.
+
+**The problem:** When 10,000 users try to buy 100 limited-edition items at the same moment, the naive approach is to lock the inventory row, decrement the quantity, and commit. This creates a queue. The first 100 users get the item. The other 9,900 wait. The locks escalate. The database becomes a bottleneck. Users see timeouts. Some give up. Some complain. The flash sale is a PR disaster.
+
+**The pattern we used:** Optimistic concurrency with a reservation table. Instead of locking the inventory row, we insert a reservation record with a unique constraint on the item ID and a status of "pending." The insert either succeeds (the item is reserved for this user) or fails (the item is already reserved). The application handles the failure by showing the user that the item is sold out. The inventory row is updated asynchronously by a background process that processes the pending reservations in batches.
+
+**Why this works:** The unique constraint is enforced by the database, but it does not create the same blocking behavior as a row lock. The insert is fast. The failures are fast. The user gets immediate feedback. The inventory is not oversold because the unique constraint prevents it. The background process reconciles the reservations and updates the inventory in a controlled manner.
+
+**The migration implication:** This pattern was already in place on the on-premises system. The migration did not change the application logic. But the migration changed the performance characteristics. The on-premises server had a fast local SAN. The Azure SQL Database General Purpose tier has higher latency. The reservation inserts were slightly slower. We tuned the batch size and the indexing to compensate. The load test confirmed that the pattern held at the expected Black Friday volume.
+
+---
+
+## 29.4 The FinOps Outcome: What Black Friday Actually Cost
+
+I want to include the cost numbers because e-commerce migrations are often justified by cost, and the reality is more nuanced than the marketing slides.
+
+**The steady-state cost:** The General Purpose transactional database at 8 vCores, with Azure Hybrid Benefit applied, cost approximately $1,800 per month. The serverless catalog database, averaging 2 vCores during business hours and pausing at night, cost approximately $400 per month. The reporting database, pausing on weekends, cost approximately $150 per month. The elastic pool cost approximately $600 per month. Total steady-state: approximately $2,950 per month.
+
+**The Black Friday cost:** During the four-day event window, the transactional database was scaled to 16 vCores (double the steady state). The catalog database ran at maximum 16 vCores continuously. The reporting database was paused. The total cost for the four days was approximately $1,200. That is less than half the monthly steady-state cost, for the four most critical days of the year.
+
+**The comparison to on-premises:** The on-premises environment had a physical server that was sized for peak Black Friday capacity but sat idle for the rest of the year. The annual depreciation, maintenance, and license cost was approximately $60,000. The Azure cost for the year was approximately $37,000. The savings were real, but they came from the ability to scale down, not from a lower per-unit price.
+
+**The hidden saving:** The DBA time. The on-premises environment required manual intervention during Black Friday—scaling up, monitoring for bottlenecks, troubleshooting. The Azure environment scaled automatically. The DBA watched the dashboards from home, drank coffee, and intervened once to adjust a threshold. The on-call stress was significantly lower.
+
+---
+
+## 29.5 The Lessons for Your E-Commerce Migration
+
+**Lesson 1: The timing of the migration matters as much as the execution.** Migrating in September, eight weeks before Black Friday, gave us time to validate, tune, and load test. Migrating in November would have been a gamble. If you have a seasonal peak, migrate at least one full quarter before the peak. Use the quiet period to validate the system under controlled load.
+
+**Lesson 2: Serverless is not for everything.** The transactional core needs provisioned capacity. The catalog and reporting workloads are good candidates for serverless. Do not put your checkout process on a serverless database unless you have a cache that can absorb the cold start and a warm-up schedule for peak events.
+
+**Lesson 3: The inventory reservation pattern is more important than the database tier.** The pattern that prevents overselling is application-level, not platform-level. If your application uses pessimistic locking for inventory, migrate the pattern before you migrate the database. Otherwise, you will bring the bottleneck with you.
+
+**Lesson 4: The load test is the insurance policy.** The cost of the load test was a few hundred dollars. The cost of a failed Black Friday would have been millions. Run the load test. Simulate the peak. Fix the problems before the real traffic arrives.
+
+**Lesson 5: The steady-state savings come from scaling down, not from a lower unit price.** Do not expect Azure to be cheaper per vCore than on-premises. Expect it to be cheaper because you only pay for what you use. If your workload is steady and predictable, the savings may be smaller than you expect. If your workload is spiky, the savings can be significant.
+
+---
+
+## Chapter Summary
+
+E-commerce migrations are shaped by the seasonal peak. The architecture must handle the peak without paying for peak capacity all year. Serverless and elastic pools are the tools that make this possible, but they must be used selectively.
+
+The transactional core needs provisioned capacity. The catalog and reporting workloads can use serverless. The inventory reservation pattern is the critical application-level design that prevents overselling during flash sales.
+
+The Black Friday cost was manageable because the environment could scale up for four days and scale down for the other 361. The steady-state savings came from scaling down, not from a lower per-unit price.
+
+The load test before the peak is not optional. It is the insurance policy that protects the business from a failed peak event.
+
+**Next chapter:** We will move to the final pillar and cover career mastery, leadership, and technical strategy—the skills that separate the DBA who survives the AI transition from the one who is displaced by it.
+
+---
+
+## References and Source Notes
+
+- Azure SQL Database serverless auto-pause behavior, cold start latency, and `auto_pause_delay` configuration: Microsoft Learn, Serverless compute tier (cited in Chapter 12).
+- Azure SQL Database elastic pools and resource governance for multi-tenant workloads: Microsoft Learn, Elastic pools (cited in Chapter 12).
+- Optimistic concurrency and unique constraint patterns for inventory reservation: Composite of industry patterns observed in e-commerce migrations.
+- Azure Hybrid Benefit application to provisioned Azure SQL Database: Microsoft Learn, Azure Hybrid Benefit (cited in Chapter 15).
+- Retail migration case study with zero trading disruption and staged cutover: Arinco case study on JB Hi-Fi Azure SQL Managed Instance migration .
+
+**Verification Needed:** The specific cost figures and load test results are illustrative composites, not actual client data. The serverless cold-start behavior and the effectiveness of caching as a mitigation should be validated against your specific application architecture and latency requirements. The elastic pool resource governance behavior for noisy-neighbor isolation should be tested with your tenant workload patterns.
+
+---
+
