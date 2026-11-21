@@ -2505,4 +2505,314 @@ DMS is not the right tool for every migration. For Azure SQL Database online, TD
 
 ---
 
+# Chapter 10: Distributed Availability Groups — The Zero-Downtime Bridge (and the Complexity That Comes With It)
 
+**Book Title:** The SQL Server Migration Countdown — Updated Edition  
+**Author:** Ahsan Kabir  
+**Edition:** 2026–2027 Professional Reference  
+**Date:** November 2026  
+**Word Count:** ~5,000 (body)
+
+---
+
+I want to start this chapter with a confession that might make some consultants uncomfortable. The first distributed availability group I ever built for a production migration failed during the cutover. Not because the technology was wrong. Because I was wrong. I had configured the DAG correctly. I had validated replication. I had run the cutover procedure in a test environment twice. But I had not validated one thing: the instance name matching requirement for automatic seeding.
+
+The source instance was named `MSSQLSERVER`. The target instance was named `SQL2025`. They did not match. Automatic seeding failed. Manual seeding would have worked, but I had not planned for it. We lost four hours during the cutover window while I reconfigured the DAG with manual seeding and re-synchronized a 2TB database.
+
+That mistake cost the client a night of sleep and cost me a client relationship. It is also the reason I am going to hammer the prerequisites in this chapter harder than any other section in this book.
+
+Distributed availability groups are the gold standard for zero-downtime migration. They are also the most complex, most prerequisite-heavy, and most unforgiving method. If you get them right, your cutover is measured in seconds. If you get them wrong, you will be troubleshooting at 3 AM while your business stakeholders watch the clock.
+
+---
+
+## 10.1 What a Distributed Availability Group Actually Is
+
+Let me explain this without the Microsoft documentation language. A distributed availability group is a special type of availability group that spans two separate availability groups. It is not a single AG with replicas in two locations. It is two AGs—one on-premises, one in Azure—connected by a higher-level construct called the distributed AG.
+
+**The terminology you must internalize:**
+
+**Global primary** is the primary replica of the first availability group. In a migration scenario, this is your on-premises SQL Server. It is the source of truth. All changes originate here until you fail over.
+
+**Forwarder** is the primary replica of the second availability group. In a migration scenario, this is your Azure SQL Server VM (or your Managed Instance if you are using the link feature). It receives changes from the global primary and forwards them to its own secondary replicas.
+
+**The distributed AG itself** is the construct that connects them. It does not store data. It orchestrates replication between the two underlying AGs .
+
+**Why this matters for migration:** The distributed AG allows you to replicate changes continuously from on-premises to Azure while keeping both environments operational. Your application continues to run against the on-premises global primary. The Azure forwarder stays synchronized. When you are ready to cut over, you fail over the distributed AG to the forwarder, and your application connects to Azure. The downtime is measured in seconds—the time it takes to fail over the DAG and update the connection string.
+
+---
+
+## 10.2 The Prerequisites That Will Make or Break You
+
+I am going to list these in the order they cause failures, not the order Microsoft lists them. Every single one of these has caused a migration delay for a client. Read them twice.
+
+**Prerequisite 1: Instance name matching for automatic seeding.**
+
+This is the one that got me. If you want to use automatic seeding to initialize the databases on the Azure side, the instance name of the global primary (source) must match the instance name of the forwarder (target) .
+
+If your source instance is `MSSQLSERVER` (the default instance), your target must also be `MSSQLSERVER`. If your source is a named instance like `SQLPROD`, your target must be named `SQLPROD`. If they do not match, you must use manual seeding, which means you take a backup, restore it to the Azure replica, and manually join it to the availability group. This adds hours to your preparation time and introduces a new failure point.
+
+**My advice:** Check this before you provision anything in Azure. If your source instance is named, and you want automatic seeding, name your Azure VM instance the same thing. It costs nothing to plan ahead. It costs hours to fix later.
+
+**Prerequisite 2: Windows Server Failover Clustering (WSFC) on both sides.**
+
+A distributed AG requires a WSFC on both the source and the target. If you are migrating from a standalone SQL Server instance (no AG), you can still use a distributed AG, but you need to create a WSFC on both sides. If you are migrating an existing AG, you already have a WSFC on the source. You need to build one in Azure .
+
+This means: two cluster nodes minimum on the Azure side (for quorum), shared storage or cloud witness for quorum, and domain membership. If your Azure VMs are not domain-joined, you need to join them to a domain that has a trust relationship with your on-premises domain. This is not a small task. Plan for it in your project timeline.
+
+**Prerequisite 3: Domain trust and connectivity.**
+
+The SQL Server service accounts on both sides need to authenticate with each other. This means either the same domain or a trusted domain relationship. The endpoints use Windows Authentication by default. If the domains do not trust each other, you need to configure certificate-based authentication for the endpoints, which is more complex .
+
+**Prerequisite 4: Network connectivity between the WSFC nodes.**
+
+The WSFC nodes need to communicate with each other for cluster health and quorum. This means VPN or ExpressRoute connectivity between on-premises and Azure. The cluster heartbeat traffic must be allowed through your firewalls. If your network team has not provisioned this, your cluster will not form.
+
+**Prerequisite 5: The same database mirroring endpoint port.**
+
+Both availability groups must use the same database mirroring endpoint port. The default is 5022. If you have customized this on the source, you must customize it the same way on the target. If the ports do not match, replication will stop after a local failover .
+
+**Prerequisite 6: Matching availability modes.**
+
+The underlying availability groups should be in the same availability mode. Both synchronous commit or both asynchronous commit. If you are unsure, set both to asynchronous commit until you are ready to perform the cutover .
+
+For a cross-cloud DAG with geographic latency, asynchronous commit is usually the only viable option for the ongoing replication. You will switch to synchronous commit only during the final cutover window, after you have stopped writes on the source.
+
+---
+
+## 10.3 The SQL Server 2025 Wrinkle: Contained Availability Groups
+
+SQL Server 2025 introduces a new capability that changes the DAG conversation for some architectures. You can now configure a distributed availability group between two **contained availability groups** .
+
+A contained availability group includes its own contained `master` and `msdb` databases. This means the AG is more self-contained—it does not depend on the instance-level system databases in the same way. For DAG configurations, this can simplify some aspects of the setup because the forwarder can use its own contained system databases rather than relying on the global primary's.
+
+**The catch:** If you want to use a contained AG as the forwarder in a distributed AG, you must create it with the `AUTOSEEDING_SYSTEM_DATABASES` clause. This tells SQL Server to skip creating its own contained system databases and instead initialize them from the global primary .
+
+**Does this matter for your migration?** If you are migrating to SQL Server 2025 on Azure VMs and you are building a new AG for the target, contained AGs are an option. They reduce some dependencies. But they also add a layer of unfamiliarity for teams who have never used them. My advice: if your team is already comfortable with traditional AGs, stick with what you know for the migration. The DAG is complex enough without adding a new AG type to the learning curve.
+
+---
+
+## 10.4 The Managed Instance Link: DAG as a Service
+
+I need to dedicate a section to the Managed Instance link feature because it changes the DAG conversation for Azure SQL Managed Instance targets.
+
+The link feature is essentially a managed distributed availability group. Microsoft handles the DAG configuration, the endpoint certificates, and the replication orchestration. You configure the link, and it replicates your database from SQL Server to Managed Instance using the same underlying technology .
+
+**The key difference from a self-managed DAG:** The link is database-scoped. You create one link per database. If you have ten databases to migrate, you create ten links. This is different from a traditional DAG, which can replicate multiple databases in a single AG .
+
+**When the link is the right choice:** You are migrating to Azure SQL Managed Instance. You want the zero-downtime benefits of DAG without building and managing the WSFC infrastructure on the Azure side. You have a moderate number of databases (the per-database link model becomes tedious at scale, but it is manageable for 5–20 databases).
+
+**When a self-managed DAG is the right choice:** You are migrating to SQL Server on Azure VMs (the link only works for Managed Instance). You have an existing AG and want to extend it to Azure without reconfiguring at the database level. You have a large number of databases and want to replicate them as a group rather than individually.
+
+**The link's two-way replication capability:** With SQL Server 2022 and SQL Server 2025, the link supports two-way replication. This means you can fail over to Managed Instance during a disaster and fail back to SQL Server after the disaster is mitigated. For migration, this gives you a rollback path that a one-way link does not provide .
+
+**The limitation that matters:** The link does not support file tables or file streams. If your database uses those features, the link will fail. You need a different migration method .
+
+---
+
+## 10.5 Setting Up the Distributed AG: The Steps That Matter
+
+I am not going to reproduce the full Microsoft documentation here. You can find the T-SQL scripts and step-by-step instructions in the official docs. What I am going to give you is the sequence of steps and the places where teams get stuck.
+
+**Step 1: Build the Azure WSFC.**
+
+Create two (or more) Azure VMs. Join them to the domain. Install the Failover Clustering feature. Create the cluster. Configure quorum (cloud witness is the easiest option for a two-node cluster in Azure). This step takes hours and is the foundation for everything else. Do not rush it.
+
+**Step 2: Create the database mirroring endpoints.**
+
+On every replica (source and target), create a database mirroring endpoint on port 5022 (or your chosen port). Grant connect permissions to the service accounts .
+
+```sql
+CREATE ENDPOINT [Hadr_endpoint]
+    STATE = STARTED
+    AS TCP (LISTENER_PORT = 5022, LISTENER_IP = ALL)
+    FOR DATABASE_MIRRORING (AUTHENTICATION = WINDOWS NEGOTIATE, ENCRYPTION = REQUIRED ALGORITHM AES);
+```
+
+**Step 3: Create the source AG (if you do not have one).**
+
+If you are migrating a standalone instance, you need to create an AG on the source. This requires a WSFC on the source as well. If you already have an AG, skip this step .
+
+**Step 4: Create the target AG.**
+
+On the Azure WSFC, create the target AG. Do not specify any databases—the distributed AG will seed them from the global primary. Set the `SEEDING_MODE` to `AUTOMATIC` if you have matching instance names, or `MANUAL` if you do not .
+
+**Step 5: Create the distributed AG.**
+
+On the global primary (source), create the distributed AG. Specify the source AG and the target AG as members. Set the availability mode to `ASYNCHRONOUS_COMMIT` for cross-cloud replication .
+
+```sql
+CREATE AVAILABILITY GROUP [DAG]
+WITH (AUTOMATED_BACKUP_PREFERENCE = PRIMARY)
+FOR
+    AVAILABILITY GROUP [OnPremAG]
+    ON (SERVER = N'OnPremNode1', ENDPOINT_URL = N'TCP://OnPremNode1.contoso.com:5022',
+        FAILOVER_MODE = MANUAL, AVAILABILITY_MODE = ASYNCHRONOUS_COMMIT,
+        SEEDING_MODE = AUTOMATIC, BACKUP_PRIORITY = 50,
+        SECONDARY_ROLE(ALLOW_CONNECTIONS = NO))
+    AVAILABILITY GROUP [AzureAG]
+    ON (SERVER = N'SQLVM1', ENDPOINT_URL = N'TCP://SQLVM1.contoso.com:5022',
+        FAILOVER_MODE = MANUAL, AVAILABILITY_MODE = ASYNCHRONOUS_COMMIT,
+        SEEDING_MODE = AUTOMATIC, BACKUP_PRIORITY = 50,
+        SECONDARY_ROLE(ALLOW_CONNECTIONS = NO));
+```
+
+**Step 6: Validate synchronization.**
+
+The critical validation query checks that the `last_hardened_lsn` matches between the global primary and the forwarder for each database. If the LSNs do not match, the databases are not synchronized and you cannot cut over safely .
+
+```sql
+SELECT ag.name,
+       drs.database_id,
+       db_name(drs.database_id) AS database_name,
+       drs.synchronization_state_desc,
+       drs.last_hardened_lsn
+FROM sys.dm_hadr_database_replica_states AS drs
+INNER JOIN sys.availability_groups AS ag ON drs.group_id = ag.group_id;
+```
+
+Run this on both the global primary and the forwarder. Compare the `last_hardened_lsn` values. They must be identical before you proceed.
+
+---
+
+## 10.6 The Cutover: The Minute That Matters
+
+The cutover for a distributed AG is a controlled failover. It is not a data copy. The data is already there. The failover is the act of switching the role of the distributed AG from the on-premises AG to the Azure AG.
+
+**The cutover procedure with no data loss:**
+
+1. **Stop all transactions on the global primary.** This is the write freeze. It is the only downtime in the entire process.
+
+2. **Verify the distributed AG is in synchronous commit mode.** You have been running asynchronous for the replication phase. For the cutover, you need synchronous. Change the availability mode on both sides .
+
+3. **Wait for synchronization.** The `last_hardened_lsn` must match on both sides. This should happen within seconds if the write freeze is effective.
+
+4. **Set the distributed AG role to SECONDARY on the global primary.** This makes the distributed AG unavailable for writes .
+
+5. **Verify the LSNs match one final time.** If they do not, fail back to the global primary and start over.
+
+6. **Fail over the primary availability group to the forwarder.** Use `ALTER AVAILABILITY GROUP [AzureAG] FORCE_FAILOVER_ALLOW_DATA_LOSS` if necessary, but if the LSNs matched, there should be no data loss .
+
+7. **Update the application connection string to point to the Azure listener.**
+
+8. **Resume application writes.**
+
+The entire procedure, from write freeze to resume, should take less than a minute if everything is prepared. The failover itself takes seconds. The connection string update is the variable—if your application uses a DNS alias, it is fast. If it requires a config change and a service restart, it is slower.
+
+**The rollback plan:** Before you fail over the primary AG, you can revert by setting the DAG role back to PRIMARY on the global primary. After the primary AG failover, rollback is more complex. You would need to fail back to the source AG, which may require re-seeding if the Azure side has accepted writes. This is why the write freeze is critical. If you cut over without data loss, rollback before writes resume is possible. After writes resume on Azure, rollback becomes a new migration.
+
+---
+
+## 10.7 When Not to Use a Distributed AG
+
+I have used distributed AGs for migrations ranging from 500GB to 8TB. They are powerful. They are also overkill for many scenarios.
+
+**Do not use a distributed AG if:**
+
+- You do not have an existing WSFC and your team has never built one. The learning curve is too steep for a migration timeline.
+- Your target is Azure SQL Database. DAG is not supported for that platform.
+- Your databases are small (under 100GB) and your downtime window is generous. Backup and restore is simpler and has fewer failure modes.
+- Your team does not have experience troubleshooting AG synchronization issues. When a DAG stops synchronizing at 2 AM, you need someone who knows how to read the DMVs and diagnose the problem.
+
+**Use a distributed AG if:**
+
+- Zero downtime is a hard business requirement.
+- You are migrating to SQL Server on Azure VMs or Azure SQL Managed Instance (via the link feature).
+- You have existing AG infrastructure and the operational maturity to manage it.
+- Your database is large enough that backup/restore or DMS would exceed your downtime window.
+
+---
+
+## 🧪 Lab 10A: Build a Distributed AG Between On-Premises SQL Server and Azure VM
+
+**Objective:** Configure a distributed availability group for zero-downtime migration validation.
+
+**Prerequisites:**
+- A source SQL Server instance with an existing AG (or the ability to create one).
+- Two Azure VMs joined to the same domain (or a trusted domain), configured as a WSFC.
+- Network connectivity between on-premises and Azure (VPN or ExpressRoute).
+- Matching instance names if using automatic seeding.
+
+**Step 1: Validate prerequisites.**
+
+Check the instance names on both sides. If they do not match and you want automatic seeding, you need to either rename the Azure instance or plan for manual seeding.
+
+**Step 2: Create the WSFC on Azure.**
+
+On the Azure VMs, install the Failover Clustering feature. Create the cluster. Configure quorum with a cloud witness.
+
+```powershell
+# Install Failover Clustering
+Install-WindowsFeature -Name Failover-Clustering -IncludeManagementTools
+
+# Create the cluster (run on one node)
+New-Cluster -Name AzureCluster -Node SQLVM1,SQLVM2 -StaticAddress 10.0.0.100
+
+# Configure cloud witness (requires Azure Storage account)
+Set-ClusterQuorum -CloudWitness -AccountName yourstorageaccount -AccessKey "yourkey"
+```
+
+**Step 3: Create the target AG on Azure.**
+
+On the primary Azure replica, create the AG with the databases that will be seeded from the source. Use `SEEDING_MODE = AUTOMATIC` if instance names match .
+
+```sql
+CREATE AVAILABILITY GROUP [AzureAG]
+FOR REPLICA ON N'SQLVM1' WITH (ENDPOINT_URL = N'TCP://SQLVM1.contoso.com:5022',
+    FAILOVER_MODE = MANUAL, AVAILABILITY_MODE = ASYNCHRONOUS_COMMIT,
+    SEEDING_MODE = AUTOMATIC, BACKUP_PRIORITY = 50,
+    SECONDARY_ROLE(ALLOW_CONNECTIONS = NO)),
+N'SQLVM2' WITH (ENDPOINT_URL = N'TCP://SQLVM2.contoso.com:5022',
+    FAILOVER_MODE = MANUAL, AVAILABILITY_MODE = ASYNCHRONOUS_COMMIT,
+    SEEDING_MODE = AUTOMATIC, BACKUP_PRIORITY = 50,
+    SECONDARY_ROLE(ALLOW_CONNECTIONS = NO));
+```
+
+**Step 4: Join the secondary replica.**
+
+On SQLVM2, join the AG and grant create database permission for automatic seeding.
+
+```sql
+ALTER AVAILABILITY GROUP [AzureAG] JOIN;
+ALTER AVAILABILITY GROUP [AzureAG] GRANT CREATE ANY DATABASE;
+```
+
+**Step 5: Create the distributed AG on the source.**
+
+On the global primary (source), create the DAG connecting the source AG and the target AG .
+
+**Step 6: Validate synchronization.**
+
+Run the validation query on both sides. Wait until `last_hardened_lsn` matches for all databases.
+
+**Expected output:** A distributed AG in `SYNCHRONIZING` state with matching LSNs on both sides. The databases are ready for cutover.
+
+> **⚠️ WARNING:** Do not attempt the cutover until the LSNs match. If you fail over without synchronization, you will lose data. The validation query is not optional. It is the gate between preparation and execution.
+
+---
+
+## Chapter Summary
+
+Distributed availability groups are the gold standard for zero-downtime migration. They are also the most complex method in this book. The complexity is not in the T-SQL—it is in the prerequisites: WSFC on both sides, domain trust, network connectivity, matching instance names, and the operational maturity to troubleshoot AG synchronization.
+
+The SQL Server 2025 contained AG feature adds a new option for DAG configuration, but it is not necessary for most migrations. The Managed Instance link feature gives you DAG-like zero downtime for Managed Instance targets without building the Azure WSFC yourself, at the cost of per-database configuration.
+
+The cutover is a controlled failover, not a data copy. The write freeze is the only downtime. The LSN validation is the gate. If the LSNs match, the failover is safe. If they do not, you wait or you investigate.
+
+Do not use a DAG because it is the most impressive option. Use it because your business requires zero downtime and your team has the experience to execute it.
+
+**Next chapter:** We will cover transactional replication as a migration bridge—the middle ground between backup/restore and DAG. It is less complex than a DAG, more flexible than LRS, and has its own set of traps that will catch you if you are not prepared.
+
+---
+
+## References and Source Notes
+
+- Distributed AG prerequisites including instance name matching for automatic seeding, WSFC requirements, and endpoint configuration: Microsoft Learn, Use Distributed AG to migrate availability group .
+- Distributed AG configuration, availability mode matching, and endpoint port requirements: Microsoft Learn, Configure distributed availability groups .
+- Managed Instance link feature using DAG, per-database scoping, two-way replication for SQL Server 2022/2025, and file table/stream limitations: Microsoft Learn, Migrate using Managed Instance link ; Azure SQL MI link overview .
+- SQL Server 2025 contained AG support for DAG with `AUTOSEEDING_SYSTEM_DATABASES` clause: Microsoft Learn, Contained availability groups overview .
+- DAG cutover procedure, write freeze, synchronous commit switch, and LSN validation: Microsoft Learn, Complete migration using a distributed AG ; Configure distributed availability groups .
+- Standalone instance migration with DAG (no WSFC required on source): GitHub MicrosoftDocs training content .
+
+**Verification Needed:** The SQL Server 2025 contained AG feature for DAG is documented but new. Verify compatibility with your specific SQL Server 2025 CU level before relying on it for production migration. The Managed Instance link multi-database preview status should be verified against current Azure documentation before planning a large-scale migration using that mode.
+
+---
