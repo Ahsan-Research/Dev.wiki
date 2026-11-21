@@ -3366,4 +3366,275 @@ The SQL Server 2025 update policy determines which features you get. Choose it f
 
 ---
 
+# Chapter 13: Migrating to SQL Server on Azure VMs — The Platform of Last Resort (That Sometimes Isn't)
+
+**Book Title:** The SQL Server Migration Countdown — Updated Edition  
+**Author:** Ahsan Kabir  
+**Edition:** 2026–2027 Professional Reference  
+**Date:** November 2026  
+**Word Count:** ~4,900 (body)
+
+---
+
+I want to tell you about a client who fought me on this decision for three weeks. They were migrating a 2.5TB ERP database. I recommended Azure SQL Managed Instance. They insisted on SQL Server on Azure VMs. Their reason was simple: "We need to control the patch level because our ERP vendor only certifies specific SQL Server builds."
+
+I pushed back. I showed them the operational overhead. I showed them the cost comparison. I showed them the high availability configuration they would need to build themselves. They listened politely and chose VMs anyway.
+
+Eight months later, I ran into their DBA at a conference. I asked how the migration went. He laughed. "You were right about the overhead," he said. "But you were wrong about the outcome. We needed VMs. The vendor certification was real. If we had gone to Managed Instance, we would have been in violation of our support contract."
+
+That is the lesson of this chapter. **SQL Server on Azure VMs is not the wrong choice. It is the right choice for a specific set of requirements that the PaaS platforms cannot satisfy.** The mistake is choosing it by default, or choosing it because it feels familiar, or choosing it because the team is afraid of change.
+
+I am going to walk you through the VM migration the way I actually do it: the sizing, the storage, the networking, the high availability, and the operational reality that comes with owning the entire stack.
+
+---
+
+## 13.1 When Azure VMs Are the Right Choice (And When They Are Not)
+
+Let me give you the decision criteria in plain language. Not the marketing version. The version I use with clients.
+
+**Azure VMs are the right choice when:**
+
+Your application vendor certifies specific SQL Server builds and will not support Managed Instance or Azure SQL Database. This is more common than you think, especially in ERP, healthcare, and financial systems where the vendor controls the support contract.
+
+You need OS-level access for third-party agents, registry modifications, or file system dependencies that cannot be abstracted into a PaaS platform. If your security tooling installs a kernel driver, or your backup agent requires direct disk access, VMs are your only option.
+
+You have existing SQL Server licenses with Software Assurance and want to maximize Azure Hybrid Benefit without the licensing constraints of PaaS tiers. The savings can be substantial, but the math depends on your specific agreement.
+
+You are running a failover cluster instance (FCI) or a legacy availability group configuration that cannot be easily re-platformed. Azure Migrate now supports lift-and-shift of FCI and AG solutions to Azure VMs, which reduces the migration effort significantly .
+
+**Azure VMs are not the right choice when:**
+
+You are choosing them because "it's what we know." Familiarity is not a technical requirement. It is a comfort zone. If Managed Instance can run your workload, it will cost less to operate and require less of your team's time.
+
+You do not have the operational capacity to manage VMs. Patching, backup verification, high availability configuration, performance tuning at the OS level—these are your responsibility on VMs. If your DBA team is already stretched thin, Managed Instance removes that burden.
+
+You are migrating a cloud-native application with no legacy dependencies. Azure SQL Database is the better choice for new development. VMs are for workloads that need the full SQL Server stack.
+
+---
+
+## 13.2 VM Sizing: The Memory-to-vCore Ratio That Actually Works
+
+Microsoft's guidance on VM sizing is more specific than you might expect, and it is worth following because it is based on real workload data .
+
+**The starting point is your source baseline.** Collect performance data under peak conditions—not averages. Use 95th percentile CPU, peak memory usage, and peak IOPS. Add 20% headroom for growth. This is the same methodology from Chapter 6, and it applies here with equal force.
+
+**The memory-to-vCore ratio is the second decision.** For mission-critical OLTP, Microsoft recommends an 8:1 ratio as the starting point, with the **Ebdsv5 series** as the recommended option for most production SQL Server workloads . This series offers the best price-performance balance for general-purpose SQL Server deployments.
+
+For data warehouse workloads, go higher—16:1 or more with the **Mdsv3 series**, which offers the highest memory allocation in Azure and is optimized for large, memory-intensive workloads .
+
+For workloads dominated by large sequential reads—analytics, ETL, index maintenance—throughput matters more than IOPS. The **Mbdsv3 series** offers some of the highest throughput-to-vCore ratios in any cloud, making it the right choice for these workloads .
+
+**The vCore minimum is four.** Microsoft recommends using a VM size with at least four virtual cores for SQL Server workloads . Below that, the overhead of the OS and SQL Server itself consumes too much of the available compute.
+
+**The tempdb placement decision is critical.** Place tempdb on the local ephemeral SSD (the D: drive) for most workloads . This is the single most impactful storage optimization you can make on an Azure VM. The local SSD offers microsecond latency that remote storage cannot match.
+
+**The trap:** If you deploy a SQL Server image from Azure Marketplace to a VM series with uninitialized ephemeral disks (like the FXmdsv2 series), the deployment may fail and SQL Server may not start . The Azure Marketplace images handle this correctly for supported series. If you are manually installing SQL Server, you need to initialize the ephemeral disk before SQL Server starts, or choose a different VM series.
+
+---
+
+## 13.3 Storage: The Three Disk Roles and the Traps in Each
+
+Every SQL Server on Azure VM has three disk roles. Getting them right is the difference between a smooth migration and a performance disaster.
+
+**The OS disk (C:)** is for the operating system and application binaries. Do not put data files, log files, or error logs on the OS disk for production workloads . The OS disk is not sized or tuned for database I/O.
+
+**The temporary disk (D:)** is the ephemeral local SSD. It is recreated when the VM restarts or moves to a different host. This means you cannot store anything on it that must be preserved. But you absolutely should use it for tempdb . The performance benefit is too significant to ignore.
+
+**The data disks** are the remote storage volumes for your data and log files. This is where the decisions get interesting.
+
+**Premium SSD v2 is the right choice for most workloads.** It allows you to independently adjust IOPS and throughput without resizing the disk. This means you can provision a small log disk with high IOPS—exactly what a transaction log needs—without paying for capacity you do not need .
+
+For workloads that require more than 160,000 IOPS, Premium SSD v2 or Ultra Disk are the options . Ultra Disk offers the highest performance but comes with significant limitations: no OS disk, no availability sets, no disk caching. It is for the most demanding workloads only.
+
+**The host caching settings matter.** For data disks, set host caching to **Read-only**. For log disks, set it to **None** . Do not enable Read/Write caching on disks that contain SQL Server data or log files. And always stop the SQL Server service before changing cache settings .
+
+**The VM-level IOPS cap is the trap that catches people.** An Azure VM has a maximum IOPS and throughput limit at the VM level, regardless of how many disks you attach. If you attach four Premium SSDs that can each do 5,000 IOPS, but the VM size caps at 12,800 IOPS, you get 12,800, not 20,000. Check both the disk limits and the VM limits before you design the storage layout.
+
+---
+
+## 13.4 Networking: The Components You Need to Configure
+
+SQL Server on Azure VMs uses standard Azure networking. There is no VNet injection like Managed Instance. There is no private endpoint like Azure SQL Database. The VM gets a network interface, and you configure the rest.
+
+**Accelerated Networking should be enabled.** This reduces latency and CPU overhead for network traffic. Microsoft recommends it as a best practice for SQL Server VMs .
+
+**The network security group (NSG) rules must allow SQL Server traffic.** Port 1433 for the default instance. Custom ports if you have configured them. And the ports for your high availability solution—5022 for the database mirroring endpoint if you are using Always On.
+
+**For Always On Availability Groups, you need a load balancer or a distributed network name.** If your SQL Server VMs are in the same subnet, you can use a distributed network name (DNN) and avoid the load balancer entirely. If they are in different subnets, you need an internal Azure Load Balancer with a health probe .
+
+The quickstart templates (`101-sql-vm-ag-setup` and `101-sql-vm-aglistener-setup`) automate most of this configuration. The first template creates the WSFC and joins the SQL Server VMs. The second creates the listener and configures the internal load balancer . Use them. They save hours of manual configuration and reduce the risk of misconfiguration.
+
+---
+
+## 13.5 High Availability: What You Build vs. What You Get
+
+This is the operational reality of Azure VMs. On Managed Instance, high availability is built in. On VMs, you build it yourself.
+
+**Always On Availability Groups** are the standard high availability solution for SQL Server on Azure VMs. You create a Windows Server Failover Cluster, enable Always On, configure the replicas, and create the listener.
+
+The configuration steps are documented in detail, but the key decisions are:
+
+**Single subnet vs. multi-subnet.** If all your SQL Server VMs are in the same subnet, the configuration is simpler. You can use a DNN and avoid the load balancer. If they are in different subnets, you need an internal load balancer with a health probe port .
+
+**Quorum configuration.** For a two-node cluster, you need a witness. A cloud witness is the simplest option in Azure. A file share witness is the traditional option but requires a file share that both nodes can access .
+
+**The listener IP.** The listener needs an IP address that is not already in use. The quickstart template creates a new frontend IP resource for the listener and configures the internal load balancer .
+
+**The probe port.** The load balancer health probe uses port 59999 by default. The cluster needs to be configured to respond to probe requests on this port. If the probe fails, no new connections are sent to that backend instance .
+
+**If you are running a Failover Cluster Instance (FCI)** instead of an AG, the configuration is different. FCI uses shared storage, which on Azure means either Azure Shared Disks or a third-party solution like SIOS DataKeeper. The lift-and-shift of FCI solutions is supported by Azure Migrate, but the storage configuration requires careful planning .
+
+---
+
+## 13.6 The Migration Paths: What Works and What Doesn't
+
+There are three primary paths to migrate a database to SQL Server on Azure VMs.
+
+**Path 1: Native backup and restore.** This is the simplest path. Take a backup to Azure Blob Storage using `BACKUP TO URL`, copy it to the VM, and restore. The downtime is the time to take the final backup, copy it, and restore it. For a small database, this is minutes. For a large one, it is hours.
+
+**Path 2: Azure SQL migration extension for Azure Data Studio.** This is the wizard-based path. It provides assessment, Azure recommendations, and migration capabilities with minimal downtime. You select the databases, provide the backup location, and the extension orchestrates the migration using Azure Database Migration Service . This is the recommended path for most migrations because it handles the orchestration and provides progress monitoring.
+
+**Path 3: Azure Migrate for lift-and-shift.** If you are migrating an entire FCI or AG solution, Azure Migrate supports lift-and-shift to Azure VMs. This is the path for organizations that want to preserve their existing high availability architecture without re-platforming .
+
+**The migration method selection is the same as Chapter 8.** Backup/restore for small databases with generous windows. DMS (via the Azure Data Studio extension) for minimal downtime. Distributed AGs for zero downtime if you already have an AG infrastructure.
+
+---
+
+## 13.7 The SQL Server 2025 Wrinkle: What Changes on VMs
+
+SQL Server 2025 is available on Azure VMs as a marketplace image and through manual installation . If you are migrating to SQL Server 2025 on VMs, you get the same feature set as on-premises: Optimized Locking, OPPO, PSP, the new permissions model, and the vector features.
+
+The difference is that you control the update cadence. You can defer patches. You can test in a staging environment. You can align your SQL Server build with your vendor's certification requirements. This is the reason many organizations choose VMs, and it is a legitimate reason.
+
+But it also means you own the patching. You own the backup verification. You own the high availability configuration. You own the performance tuning at the OS level. The control comes with responsibility.
+
+**The SQL IaaS Agent Extension is not optional.** Register your SQL Server VMs with the extension to unlock management features: automated patching, automated backup, Azure Key Vault integration, and the SQL best practices assessment . The extension is free. There is no reason not to use it.
+
+---
+
+## 🧪 Lab 13A: Provision and Configure a SQL Server 2025 VM with Premium SSD v2
+
+**Objective:** Deploy a SQL Server 2025 VM with a storage configuration optimized for OLTP performance.
+
+**Prerequisites:**
+- An Azure subscription.
+- A resource group and virtual network.
+- A SQL Server 2025 marketplace image (or manual installation media).
+
+**Step 1: Choose the VM size.**
+
+For OLTP workloads, start with the Ebdsv5 series. Select a size with at least 4 vCores and enough memory for your workload (8:1 memory-to-vCore ratio).
+
+```bash
+# Example: E8bds_v5 (8 vCores, 64 GB RAM)
+VM_SIZE="Standard_E8bds_v5"
+```
+
+**Step 2: Configure the storage layout.**
+
+Create the VM with Premium SSD v2 for data and log disks.
+
+```bash
+# Create the VM (simplified)
+az vm create \
+  --resource-group "YourRG" \
+  --name "SQLVM01" \
+  --image "MicrosoftSQLServer:sql2025-ws2022:enterprise:latest" \
+  --size $VM_SIZE \
+  --admin-username "sqladmin" \
+  --admin-password "YourPassword" \
+  --vnet-name "YourVNet" \
+  --subnet "SQLSubnet"
+```
+
+**Step 3: Attach Premium SSD v2 disks.**
+
+```bash
+# Create data disk (Premium SSD v2)
+az disk create \
+  --resource-group "YourRG" \
+  --name "SQLData01" \
+  --size-gb 1024 \
+  --sku PremiumV2_LRS \
+  --disk-iops-read-write 5000 \
+  --disk-mbps-read-write 200
+
+# Attach to VM
+az vm disk attach \
+  --resource-group "YourRG" \
+  --vm-name "SQLVM01" \
+  --name "SQLData01"
+```
+
+**Step 4: Configure tempdb on the D: drive.**
+
+Connect to the VM via RDP. Open SQL Server Management Studio. Move tempdb to the D: drive.
+
+```sql
+ALTER DATABASE tempdb MODIFY FILE (NAME = tempdev, FILENAME = 'D:\TempDB\tempdb.mdf');
+ALTER DATABASE tempdb MODIFY FILE (NAME = templog, FILENAME = 'D:\TempDB\templog.ldf');
+-- Restart SQL Server service
+```
+
+**Step 5: Configure host caching.**
+
+For the data disk, set host caching to Read-only. For the log disk, set it to None.
+
+```bash
+# Update disk caching
+az vm update \
+  --resource-group "YourRG" \
+  --name "SQLVM01" \
+  --disk "SQLData01" \
+  --caching ReadOnly
+```
+
+**Step 6: Register with the SQL IaaS Agent Extension.**
+
+```bash
+az sql vm create \
+  --resource-group "YourRG" \
+  --name "SQLVM01" \
+  --license-type "AHUB" \
+  --sql-mgmt-type "Full"
+```
+
+**Expected output:** A SQL Server 2025 VM with tempdb on local SSD, data disks with appropriate caching, and the SQL IaaS Agent Extension registered for management.
+
+> **⚠️ WARNING:** Do not enable Read/Write caching on disks that contain SQL Server data or log files. Always stop the SQL Server service before changing cache settings. Verify the tempdb move succeeded by checking the SQL Server error log after restart.
+
+---
+
+## Chapter Summary
+
+SQL Server on Azure VMs is the right choice for workloads that need OS-level control, vendor-certified builds, or existing AG/FCI infrastructure. It is the wrong choice for teams that lack the operational capacity to manage the full stack.
+
+The sizing starts with the source baseline. The Ebdsv5 series is the default for OLTP. The Mdsv3 series is for high-memory workloads. The Mbdsv3 series is for high-throughput workloads. The memory-to-vCore ratio is 8:1 for OLTP, 16:1 for data warehouse.
+
+The storage has three roles: OS disk, temporary disk (tempdb), and data disks. Premium SSD v2 is the right choice for most workloads. Host caching is Read-only for data, None for logs. The VM-level IOPS cap is the trap that catches people.
+
+Networking is standard Azure. Accelerated Networking is recommended. Always On AGs need a load balancer or DNN. The quickstart templates automate the cluster and listener configuration.
+
+The migration paths are native backup/restore, the Azure Data Studio migration extension, and Azure Migrate for lift-and-shift of AG/FCI solutions. The SQL IaaS Agent Extension is not optional.
+
+**Next chapter:** We will cover the cutover day playbook—the T-minus checklist, the minute-by-minute timeline, the go/no-go criteria, and the rollback procedure. This is where all the planning becomes execution, and where the 3 AM calls happen if the preparation was incomplete.
+
+---
+
+## References and Source Notes
+
+- VM sizing best practices, memory-to-vCore ratios, Ebdsv5/Mbdsv3/Mdsv3 series recommendations, and vCore minimum: Microsoft Learn, VM size performance best practices .
+- tempdb placement on local ephemeral SSD and the uninitialized ephemeral disk warning: Microsoft Learn, Storage performance best practices .
+- Premium SSD v2 independent IOPS/throughput scaling, 160,000 IOPS threshold, and Ultra Disk limitations: Microsoft Learn, Storage performance best practices .
+- Host caching settings (Read-only for data, None for logs) and the requirement to stop SQL Server before changing cache: Microsoft Learn, Storage performance best practices .
+- Always On AG configuration, quickstart templates for cluster and listener, and probe port settings: Microsoft Learn, Availability group quickstart templates .
+- Azure SQL migration extension for Azure Data Studio for minimal downtime migration: Microsoft Learn, Migration guide .
+- SQL Server 2025 availability on Azure VMs and marketplace images: Azure.cn, What's new archive .
+- SQL IaaS Agent Extension benefits and best practices: Microsoft Learn, Performance best practices checklist .
+
+**Verification Needed:** SQL Server 2025 marketplace image availability and naming should be verified in the Azure portal before deployment. Premium SSD v2 regional availability should be confirmed for your target region. The Ebdsv5 series availability varies by region and subscription type.
+
+---
+
+
 
