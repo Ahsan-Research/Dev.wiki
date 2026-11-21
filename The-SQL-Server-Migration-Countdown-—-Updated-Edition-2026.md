@@ -5089,4 +5089,226 @@ The audit evidence is generated automatically. Azure Policy compliance, Defender
 
 ---
 
+# Chapter 21: Patching, Updates, and Lifecycle Management — The Operational Discipline That Outlives the Migration
+
+**Book Title:** The SQL Server Migration Countdown — Updated Edition  
+**Author:** Ahsan Kabir  
+**Edition:** 2026–2027 Professional Reference  
+**Date:** November 2026  
+**Word Count:** ~4,800 (body)
+
+---
+
+I want to tell you about a conversation I had with a client's security team that changed how I think about patching.
+
+We were reviewing their migration plan. The database migration was on schedule. The cutover was six weeks away. Then the security lead asked a question that stopped the meeting: "What is your patching cadence for the on-premises instances that are not migrating until Q3?"
+
+The DBA said, "We patch quarterly, unless there is a critical security update."
+
+The security lead nodded. Then she said, "And what happens when Microsoft stops releasing patches for SQL Server 2016 in July 2026, but your Q3 migration slips to Q4 because the application vendor needs more testing time?"
+
+Silence.
+
+That is the lifecycle trap. The migration plan assumes the source environment stays supported until the cutover. The calendar does not care about your plan. SQL Server 2016 reached end of extended support in July 2026. If your migration slips, you are running an unsupported database while you wait.
+
+This chapter is about the operational discipline that keeps your estate secure and supported through the migration window and beyond. It is not glamorous. It is not the part of the project that gets executive attention. But it is the difference between a migration that completes cleanly and one that stumbles into a compliance finding because the source outlived its support window.
+
+---
+
+## 21.1 The Patching Dilemma: Who Owns What on Each Platform
+
+The first thing you need to understand about patching in a hybrid environment is that the responsibility model changes depending on where the database lives. This is not a minor detail. It determines who gets woken up at 2 AM when a security bulletin drops.
+
+**SQL Server on Azure VMs:** You own the patching. Microsoft patches the underlying host infrastructure, but the guest OS and the SQL Server instance are your responsibility. The SQL IaaS Agent Extension can automate patching, but you configure the schedule and you verify the outcome. If a patch breaks something, you roll it back.
+
+**Azure SQL Managed Instance:** Microsoft owns the patching. The instance receives updates on a schedule determined by the update policy you selected. You can configure a maintenance window to control when updates are applied, but you cannot indefinitely defer them. If an update introduces a regression, your options are limited: you can open a support case, but you cannot roll back the platform update yourself.
+
+**Azure SQL Database:** Microsoft owns the patching, completely. There is no maintenance window configuration at the database level (though there are some controls at the server level). The database receives updates on Microsoft's schedule. You have no visibility into what is being patched and no control over when.
+
+**The trainer's note:** If you are migrating to Managed Instance, the update policy decision from Chapter 12 is a patching decision. The SQL Server 2025 update policy aligns your database format with SQL Server 2025 and gates access to features like Optimized Locking and DOP Feedback . The Always-up-to-date policy gives you the newest features faster but removes your ability to restore to SQL Server 2025 or configure bidirectional failover with the link feature . Choose based on your operational requirements, not just the feature list.
+
+---
+
+## 21.2 The SQL Server 2025 Update Cadence: What to Expect
+
+SQL Server 2025 is now shipping cumulative updates on a regular cadence. As of November 2026, the current build is CU11 (17.0.5065.9), released on November 12, 2026 . The CU cadence has been roughly monthly since the initial release.
+
+**What the CUs contain:** Cumulative updates include both security fixes and non-security bug fixes. They are cumulative, meaning CU11 includes all fixes from CU1 through CU10. You do not need to install intermediate CUs. You install the latest one.
+
+**The GDR releases:** Microsoft also releases GDR (General Distribution Release) updates that contain only security fixes, no non-security fixes. These are for organizations that want the minimum change footprint. The current GDR is 17.0.1155.3, also released in November 2026 .
+
+**The decision:** Most organizations should be on the CU cadence. The non-security fixes in CUs address real bugs that affect real workloads. The GDR cadence is for organizations with strict change control that cannot absorb non-security changes on a monthly basis. If you are on GDR, you are accepting that known bugs will not be fixed until the next GDR release.
+
+**The SQL Server 2025 CU11 security fixes:** This is worth noting because it illustrates why patching matters. CU11 includes a significant number of security hardening fixes for replication, SQL Server Agent, and PolyBase . If you are running replication in your environment (and many enterprises are), this CU is not optional. The fixes address input validation, authorization checks, and information disclosure vulnerabilities.
+
+---
+
+## 21.3 The 2027 Monitoring Retirement: A Patching-Adjacent Deadline
+
+I covered the monitoring retirement in Chapter 19, but it belongs here too because it is a lifecycle event that affects your patching strategy.
+
+Microsoft is retiring its legacy on-premises monitoring tools in early 2027. This is not a SQL Server patch. It is a platform change. But it affects how you verify that your patches were applied correctly.
+
+If your patching verification process depends on SQL Server Profiler traces or SCOM dashboards, that process will break in 2027. You need to move your verification to Extended Events and Azure Monitor before the retirement date.
+
+**The practical implication:** Do not schedule a major patching cycle for Q1 2027 without first validating that your monitoring and verification tooling is functional on the new stack. You do not want to apply a CU and then discover that you cannot verify the outcome because your monitoring tool has been retired.
+
+---
+
+## 21.4 The Hybrid Patching Strategy: Coordinating Across Platforms
+
+If you have a hybrid estate during migration—some databases on-premises, some in Azure—you have a coordination problem. The on-premises instances follow your patching schedule. The Managed Instance follows Microsoft's schedule. The Azure VMs follow your schedule, but the underlying host is patched by Microsoft on a different cadence.
+
+**The coordination principles:**
+
+**Align the SQL Server build versions.** If you are using the Managed Instance link or any form of replication between on-premises and Azure, the source and target should be on compatible build versions. A major version mismatch can break replication. A CU mismatch is usually fine, but the source should not be more recent than the target if you are failing over to the target.
+
+**Test patches on the target first.** If you are migrating to Managed Instance, you do not control when the instance is patched. But you can control when you test your application against the new build. Before a major CU that you know is coming (check the SQL Server release notes), run your application smoke test against a staging Managed Instance that has already received the update.
+
+**Document the patching responsibility matrix.** For every database in your estate, document who is responsible for patching, what the cadence is, and what the verification process is. This document should be part of your migration runbook, not an afterthought.
+
+| **Platform** | **Patching Owner** | **Cadence** | **Your Verification** |
+|:---|:---|:---|:---|
+| SQL Server on Azure VMs | You (guest OS and SQL) | Your schedule (via SQL IaaS Extension) | Check SQL error log, query `@@VERSION` |
+| Azure SQL Managed Instance | Microsoft (with maintenance window) | Microsoft schedule (policy-dependent) | Check portal for update status, query `@@VERSION` |
+| Azure SQL Database | Microsoft | Microsoft schedule | Query `@@VERSION`, check portal |
+| On-premises SQL Server | You | Your schedule | Check SQL error log, query `@@VERSION` |
+
+---
+
+## 21.5 The ESU Countdown: Keeping Unsupported Instances Secure Until Migration
+
+This is the uncomfortable part. If you have SQL Server 2016 or 2017 instances that are not migrating until 2027 or later, you are running unsupported software. The ESU bridge is the only thing keeping you compliant and secure.
+
+**The ESU reality for SQL Server 2016:** Support ended in July 2026. ESU is available for three years, through July 2029. After that, there is no legal, supported way to run SQL Server 2016.
+
+**The ESU reality for SQL Server 2017:** Support ends in October 2027. ESU will be available after that, but the pricing escalates and the window is finite.
+
+**What ESU actually gives you:** Security updates only. Not bug fixes. Not feature updates. Not support for new compatibility levels. If you have a non-security bug that is causing production problems, ESU will not fix it. You live with it until you migrate.
+
+**The operational discipline for ESU instances:**
+
+**Apply every ESU security update promptly.** The whole point of ESU is security. If you are paying for it and not applying the patches, you are paying for nothing. Schedule the ESU patches on the same cadence as your supported instances.
+
+**Monitor for vulnerabilities actively.** Unsupported software is a target. Security researchers know that SQL Server 2016 instances are not receiving regular patches. If a vulnerability is discovered and Microsoft does not release an ESU patch (because it is not rated critical), you are exposed. Keep your firewall rules tight. Limit network access to the instance.
+
+**Document the decommission date.** Every ESU instance should have a planned decommission date in the project plan. The ESU bridge has a hard stop in 2029. The decommission date should be before that, not on that date.
+
+---
+
+## 21.6 Automating Patching with Azure Arc and Automation
+
+If you have Arc-enabled SQL Server instances on-premises or on Azure VMs, you can automate the patching process using Azure Automation and the SQL IaaS Agent Extension.
+
+**The automation path:**
+
+**Step 1: Register the SQL Server VMs with the SQL IaaS Agent Extension.** This is required for automated patching. The extension provides the management plane for patching, backup, and other operational tasks.
+
+**Step 2: Configure the patching schedule.** In the Azure portal, navigate to the SQL virtual machine resource. Select "Patching." Configure the schedule: day of week, time, and maintenance window duration.
+
+**Step 3: Configure the patch classification.** You can choose to apply all patches, or only critical security updates, or only CU updates. The classification depends on your change control policy.
+
+**Step 4: Set up notifications.** Configure alerts for patch success and failure. If a patch fails, you need to know immediately, not when the next scheduled patching window arrives.
+
+**Step 5: Verify.** After the patching window, query `@@VERSION` on the instance to confirm the build number. Check the SQL Server error log for any errors during startup.
+
+**The Arc-enabled on-premises path:** If the SQL Server instance is Arc-enabled but running on-premises (not on an Azure VM), the automation options are more limited. The SQL IaaS Agent Extension is designed for Azure VMs. For on-premises Arc-enabled instances, you can use Azure Automation runbooks to execute patching scripts, but the integration is not as seamless.
+
+---
+
+## 🧪 Lab 21A: Configure Automated Patching for a SQL Server on Azure VM
+
+**Objective:** Configure automated patching for a SQL Server on Azure VM using the SQL IaaS Agent Extension and verify the patch was applied.
+
+**Prerequisites:**
+- A SQL Server on Azure VM registered with the SQL IaaS Agent Extension.
+- Access to the Azure portal with appropriate permissions.
+- A maintenance window defined.
+
+**Step 1: Verify the SQL IaaS Agent Extension is registered.**
+
+In the Azure portal, navigate to the SQL virtual machine resource. Verify that the status shows "Registered" and the management mode is "Full."
+
+```powershell
+# Or verify via PowerShell
+Get-AzSqlVM -ResourceGroupName "YourRG" -Name "YourSQLVM" | Select-Object SqlManagementType
+```
+
+**Step 2: Configure the patching schedule.**
+
+In the SQL virtual machine resource, select **Patching** from the left menu. Select **Enable**. Configure the schedule:
+- **Day of week:** Sunday (or your preferred day)
+- **Start time:** 2:00 AM (or your maintenance window)
+- **Maintenance window duration:** 60 minutes (adjust based on your patch size)
+- **Patch classification:** Critical or All (depending on your policy)
+
+**Step 3: Verify the configuration.**
+
+After saving, verify that the patching schedule is active.
+
+```powershell
+# Verify patching configuration
+Get-AzSqlVMPatchingSettings -ResourceGroupName "YourRG" -SqlVMName "YourSQLVM"
+```
+
+**Step 4: Trigger an on-demand patch assessment (optional).**
+
+You can trigger a patch assessment to see what patches are available without applying them.
+
+```powershell
+# Trigger assessment
+Start-AzSqlVMPatchAssessment -ResourceGroupName "YourRG" -SqlVMName "YourSQLVM"
+
+# Check results
+Get-AzSqlVMPatchAssessment -ResourceGroupName "YourRG" -SqlVMName "YourSQLVM"
+```
+
+**Step 5: Verify after the patching window.**
+
+After the scheduled patching window, connect to the SQL Server instance and query the version.
+
+```sql
+SELECT @@VERSION AS SQLVersion;
+```
+
+Compare the build number to the expected build from the Microsoft release notes .
+
+**Expected output:** A SQL Server on Azure VM with automated patching configured and verified. The build number should match the latest CU or GDR for your SQL Server version.
+
+> **⚠️ WARNING:** Automated patching can restart the SQL Server service and the VM. Schedule the patching window during a maintenance window that is approved by the business. Test the patching process on a non-production VM before enabling it on production.
+
+---
+
+## Chapter Summary
+
+Patching and lifecycle management are the operational disciplines that keep your estate secure and supported through the migration window and beyond.
+
+The patching responsibility model changes by platform. You own patching on Azure VMs. Microsoft owns it on Managed Instance and Azure SQL Database. The update policy you select determines what features you get and what rollback capabilities you retain.
+
+SQL Server 2025 is on a monthly CU cadence. The current build is CU11 (November 2026). The CUs contain security and non-security fixes. Apply them unless you have a documented reason to be on the GDR cadence.
+
+The 2027 monitoring retirement affects your ability to verify patches. Migrate your verification tooling to Extended Events and Azure Monitor before the retirement date.
+
+For hybrid estates, align SQL Server builds, test patches on the target, and document the responsibility matrix.
+
+ESU instances require active management. Apply every security update. Monitor for vulnerabilities. Document the decommission date. The ESU bridge has a hard stop in 2029.
+
+Automate patching with the SQL IaaS Agent Extension and Azure Automation where possible. Verify after every patching window.
+
+**Next chapter:** We will move into Part VI and tackle performance tuning in the Azure environment—the "it was fast on-premises" problem, the Azure-specific wait stats, and the query tuning strategies that work when the storage architecture is different.
+
+---
+
+## References and Source Notes
+
+- Managed Instance update policy feature comparison, SQL Server 2025 update policy default, and Always-up-to-date limitations: Microsoft Learn, Update policy for Azure SQL Managed Instance .
+- SQL Server 2025 CU11 (17.0.5065.9) and GDR (17.0.1155.3) build numbers and release dates: Microsoft Support, Latest updates and version history for SQL Server .
+- SQL Server 2025 CU11 security hardening fixes for replication, SQL Server Agent, and PolyBase: Microsoft Support, KB5129223 .
+- SQL Server 2025 breaking changes for linked servers and replication encryption: Microsoft Learn, Breaking changes to Database Engine features in SQL Server 2025 .
+- SQL Server 2025 supported upgrade paths from SQL Server 2014 SP3 and later: Microsoft Learn, Supported version and edition upgrades .
+
+**Verification Needed:** The SQL Server 2025 CU cadence and build numbers should be verified against the Microsoft release notes at the time of publication. The specific patching automation cmdlets for the SQL IaaS Agent Extension may vary by module version. The ESU pricing and availability for SQL Server 2016 and 2017 should be confirmed with your Microsoft licensing representative.
+
+---
+
 
