@@ -2261,11 +2261,7 @@ The decision framework starts with the target, then the database size and downti
 
 # Chapter 9: Azure Database Migration Service — The Managed Path, Step by Step
 
-**Book Title:** The SQL Server Migration Countdown — Updated Edition  
-**Author:** Ahsan Kabir  
-**Edition:** 2026–2027 Professional Reference  
-**Date:** November 2026  
-**Word Count:** ~4,800 (body)
+
 
 ---
 
@@ -2507,11 +2503,7 @@ DMS is not the right tool for every migration. For Azure SQL Database online, TD
 
 # Chapter 10: Distributed Availability Groups — The Zero-Downtime Bridge (and the Complexity That Comes With It)
 
-**Book Title:** The SQL Server Migration Countdown — Updated Edition  
-**Author:** Ahsan Kabir  
-**Edition:** 2026–2027 Professional Reference  
-**Date:** November 2026  
-**Word Count:** ~5,000 (body)
+
 
 ---
 
@@ -2819,11 +2811,7 @@ Do not use a DAG because it is the most impressive option. Use it because your b
 
 # Chapter 11: Transactional Replication as a Migration Bridge — The Middle Ground That Demands Respect
 
-**Book Title:** The SQL Server Migration Countdown — Updated Edition  
-**Author:** Ahsan Kabir  
-**Edition:** 2026–2027 Professional Reference  
-**Date:** November 2026  
-**Word Count:** ~4,800 (body)
+
 
 ---
 
@@ -3092,11 +3080,7 @@ The cutover is minutes, not hours. Stop writes, drain the queue, verify, switch,
 
 # Chapter 12: Migrating to Azure SQL Managed Instance — The Platform That Feels Like Home (Until It Doesn't)
 
-**Book Title:** The SQL Server Migration Countdown — Updated Edition  
-**Author:** Ahsan Kabir  
-**Edition:** 2026–2027 Professional Reference  
-**Date:** November 2026  
-**Word Count:** ~5,200 (body)
+
 
 ---
 
@@ -3368,11 +3352,7 @@ The SQL Server 2025 update policy determines which features you get. Choose it f
 
 # Chapter 13: Migrating to SQL Server on Azure VMs — The Platform of Last Resort (That Sometimes Isn't)
 
-**Book Title:** The SQL Server Migration Countdown — Updated Edition  
-**Author:** Ahsan Kabir  
-**Edition:** 2026–2027 Professional Reference  
-**Date:** November 2026  
-**Word Count:** ~4,900 (body)
+
 
 ---
 
@@ -3638,11 +3618,7 @@ The migration paths are native backup/restore, the Azure Data Studio migration e
 
 # Chapter 14: The Cutover Day Playbook — The Minute That Decides Everything
 
-**Book Title:** The SQL Server Migration Countdown — Updated Edition  
-**Author:** Ahsan Kabir  
-**Edition:** 2026–2027 Professional Reference  
-**Date:** November 2026  
-**Word Count:** ~5,000 (body)
+
 
 ---
 
@@ -3876,11 +3852,7 @@ The rollback procedure is documented, tested, and time-bounded. The reconciliati
 
 # Chapter 15: Azure SQL Cost Models Demystified — The DBA's Guide to Not Getting Fired by Finance
 
-**Book Title:** The SQL Server Migration Countdown — Updated Edition  
-**Author:** Ahsan Kabir  
-**Edition:** 2026–2027 Professional Reference  
-**Date:** November 2026  
-**Word Count:** ~4,800 (body)
+
 
 ---
 
@@ -4087,11 +4059,7 @@ FinOps is a monthly rhythm, not a one-time project. Review the bill. Right-size.
 
 # Chapter 16: Azure Reservation Strategy and the 2027 Policy Changes — The FinOps Discipline That Saves You From a Budget Disaster
 
-**Book Title:** The SQL Server Migration Countdown — Updated Edition  
-**Author:** Ahsan Kabir  
-**Edition:** 2026–2027 Professional Reference  
-**Date:** November 2026  
-**Word Count:** ~4,800 (body)
+
 
 ---
 
@@ -4301,11 +4269,7 @@ The February 2027 deadline is close. Inventory your reservations. Identify your 
 
 # Chapter 17: FinOps in Practice — The Monthly Discipline That Keeps Your Migration Alive
 
-**Book Title:** The SQL Server Migration Countdown — Updated Edition  
-**Author:** Ahsan Kabir  
-**Edition:** 2026–2027 Professional Reference  
-**Date:** November 2026  
-**Word Count:** ~4,800 (body)
+
 
 ---
 
@@ -4512,11 +4476,6 @@ Chargeback and showback create accountability. Start with showback, then move to
 
 # Chapter 18: Azure Arc Fundamentals for SQL Server — The Control Plane for the Databases That Stay Behind
 
-**Book Title:** The SQL Server Migration Countdown — Updated Edition  
-**Author:** Ahsan Kabir  
-**Edition:** 2026–2027 Professional Reference  
-**Date:** November 2026  
-**Word Count:** ~5,000 (body)
 
 ---
 
@@ -4728,11 +4687,6 @@ Arc is not free. The cost depends on the features you use. Enable it selectively
 ---
 # Chapter 19: Unified Monitoring with Azure Monitor and Arc — When the Old Tools Die, You Need a New Nervous System
 
-**Book Title:** The SQL Server Migration Countdown — Updated Edition  
-**Author:** Ahsan Kabir  
-**Edition:** 2026–2027 Professional Reference  
-**Date:** November 2026  
-**Word Count:** ~4,900 (body)
 
 ---
 
@@ -4956,4 +4910,183 @@ Alert on leading indicators, not symptoms. Every alert needs an owner, a runbook
 **Verification Needed:** The retirement timeline for specific on-premises monitoring tools (SQL Server Profiler, SCOM management packs) should be verified against current Microsoft lifecycle announcements. Database Hub in Microsoft Fabric GA date and feature set should be confirmed in the Azure portal. KQL table names and schemas for SQL Server telemetry depend on your specific agent and diagnostic settings configuration.
 
 ---
+
+# Chapter 20: Security, Compliance, and Governance with Arc — The Guardrails That Keep You Out of the Audit Finding
+
+**Book Title:** The SQL Server Migration Countdown — Updated Edition  
+**Author:** Ahsan Kabir  
+**Edition:** 2026–2027 Professional Reference  
+**Date:** November 2026  
+**Word Count:** ~5,000 (body)
+
+---
+
+I want to tell you about a compliance finding that almost cost a client their HIPAA certification. They had migrated most of their databases to Azure SQL Managed Instance. The security posture there was solid—Defender for SQL enabled, TDE configured, auditing on. But they had three legacy databases that stayed on-premises because the application vendor would not certify them for the cloud. Those three databases had no vulnerability assessment, no threat detection, and no unified audit trail. The auditor found them. The finding said the organization had "inconsistent security controls across the database estate, creating an elevated risk of undetected compromise."
+
+The fix was Azure Arc. They onboarded the three on-premises instances to Arc, enabled Defender for SQL, and configured the vulnerability assessment. The audit finding was closed. The databases stayed where they were. The governance caught up.
+
+That is what this chapter is about. **Security is not a destination. It is a posture that must cover every database, regardless of where it lives.** Azure Arc is how you extend that posture to the instances that are not migrating yet—and to the ones that may never migrate.
+
+---
+
+## 20.1 Why Arc Changes the Security Conversation
+
+Before Arc, on-premises SQL Server security was a local affair. You configured TDE. You set up auditing. You ran vulnerability scans with whatever tool you had. The evidence lived on the server. The compliance team had to trust that the DBA was doing the right thing.
+
+After Arc, the security posture is visible in Azure. Not the data—the posture. Defender for SQL sees the vulnerability assessment results. Azure Policy sees the configuration. Azure Monitor sees the audit logs. The compliance team can verify, not trust.
+
+**The SQL Server 2025 enhancement matters here.** Microsoft Entra authentication is now supported on Arc-enabled SQL Server 2025 running on Windows Server . This means you can use centralized identity management, conditional access, and multifactor authentication for your on-premises SQL Server. For organizations that are standardizing on Entra ID, this eliminates a separate authentication silo. It also means the same identity governance that covers your Azure resources can cover your on-premises databases.
+
+**The managed identity capability is new and important.** SQL Server 2025 on Arc-enabled Windows Server supports managed identities for outbound connections to Azure services . This means the SQL Server instance can authenticate to Azure Key Vault, Azure Blob Storage, or other Azure services without storing credentials. The managed identity is created automatically when you connect the server to Arc. You associate it with the SQL Server instance by updating the registry. This is a meaningful improvement over the old model of storing secrets in configuration files or using service accounts with broad permissions.
+
+---
+
+## 20.2 Microsoft Defender for SQL: The Threat Detection Layer
+
+Defender for SQL Servers on Machines is the security component that extends threat detection and vulnerability assessment to SQL Server running on Azure VMs, on-premises, and Arc-enabled servers .
+
+**What it does:** Two things. First, it runs vulnerability assessment scans against your SQL Server instances. The scans identify missing patches, misconfigurations, excessive permissions, and other security weaknesses. Second, it provides threat protection. It monitors for suspicious database activities—SQL injection attempts, anomalous access patterns, brute force attacks, and other indicators of compromise .
+
+**How it works on Arc-enabled servers:** Defender for Cloud requires the Azure Monitor Agent (AMA) to be configured on the Arc-enabled server . The agent collects security events and sends them to the Defender backend. The vulnerability assessment runs on a schedule. The threat detection runs continuously.
+
+**The auto-provisioning path:** When you enable the SQL Servers on Machines component of the Defender for Databases plan, auto-provisioning installs and configures the required components: the Azure Monitor Agent, the SQL IaaS extension, and the Defender for SQL extension. It also configures the workspace, data collection rules, and identity when needed . This is the path I recommend for most organizations. It reduces the manual configuration and ensures consistency across the estate.
+
+**The PowerShell automation for scale:** For organizations with many Arc-enabled instances, Microsoft provides a PowerShell script that enables Defender for SQL across multiple subscriptions . The script accepts parameters for subscription ID, workspace resource ID, data collection rule resource ID, and user-assigned identity resource ID. If you are onboarding dozens of instances, use the script. Do not click through the portal for each one.
+
+---
+
+## 20.3 Azure Policy: The Enforcement Layer
+
+Defender tells you what is wrong. Azure Policy prevents it from happening—or at least flags it when it does.
+
+**The built-in policies that matter for Arc-enabled SQL Server:**
+
+There is a policy definition called **"Configure Arc-enabled Servers with SQL Server extension installed to enable or disable SQL best practices assessment"** . This policy, when assigned to a scope, enables the best practices assessment on all Arc-enabled SQL Server instances within that scope. It is a DeployIfNotExists policy, which means it not only audits but also remediates.
+
+There are also policies for configuring Defender for SQL to be enabled automatically . These policies ensure that new Arc-enabled instances get the security configuration without manual intervention.
+
+**The pattern:** Assign the policy at the subscription or management group level. Set the parameters to point to your Log Analytics workspace and your desired configuration. Enable remediation. The policy will apply the configuration to existing instances and enforce it on new ones.
+
+**The governance value:** When an auditor asks "how do you ensure that every SQL Server instance has vulnerability assessment enabled?", the answer is not "we have a process." The answer is "we have a policy with automatic remediation, and here is the compliance report showing that 100% of instances are compliant." That is a different conversation.
+
+---
+
+## 20.4 Best Practices Assessment: The Configuration Baseline
+
+The Best Practices Assessment is the tool that tells you whether your SQL Server configuration matches Microsoft's recommendations. It is not a security tool in the threat-detection sense. It is a configuration hygiene tool.
+
+**What it checks:** The assessment evaluates the SQL Server instance and database configuration against a set of rules derived from Microsoft's engineering best practices. The rules cover areas like backup configuration, index maintenance, security settings, and performance configuration. The assessment runs weekly by default, on Sunday at midnight local time .
+
+**The prerequisites are specific and they matter:**
+
+The SQL Server instance must have TCP/IP enabled. The SQL Server Browser service must be running if you have named instances. The `NT AUTHORITY\SYSTEM` login must be a member of the `sysadmin` server role on all SQL Server instances on the machine . And the Log Analytics workspace must be in the same subscription as the Arc-enabled SQL Server resource .
+
+**The firewall requirement:** If your server is behind a restrictive firewall, you need to allow outbound TCP 443 to specific Azure endpoints: `global.handler.control.monitor.azure.com`, `*.handler.control.monitor.azure.com`, `<workspace-id>.ods.opinsights.azure.com`, and `*.ingest.monitor.azure.com` . These are the endpoints for the Azure Monitor Agent and the assessment data pipeline. If they are blocked, the assessment will fail silently.
+
+**The permission requirements for enabling:** The user enabling the assessment needs the Log Analytics Contributor role on the workspace, the Azure Connected Machine Resource Administrator role on the Arc-enabled server, and the Monitoring Contributor role on both . These are not excessive permissions. They are the minimum required to configure the data collection and the assessment pipeline.
+
+---
+
+## 20.5 Microsoft Entra Authentication: The Identity Layer
+
+I mentioned this earlier, but it deserves its own section because it changes the identity model for on-premises SQL Server.
+
+**What it enables:** Microsoft Entra authentication on Arc-enabled SQL Server 2025 allows you to use Entra ID accounts—users, groups, and managed identities—to authenticate to SQL Server. The same syntax that works on Azure SQL Database and Managed Instance now works on SQL Server: `CREATE LOGIN [user@contoso.com] FROM EXTERNAL PROVIDER;` .
+
+**The setup path:** You configure it through the Azure portal, or through Azure CLI, PowerShell, or ARM templates. The portal steps for SQL Server 2022 do not apply to SQL Server 2025 . For 2025, you use the managed identity setup. When you connect the server to Arc, a system-assigned managed identity is created automatically. You then associate that identity with the SQL Server instance by updating the registry .
+
+**The limitation that matters:** Microsoft Entra authentication with failover cluster instances is not supported . If you have an FCI, you need a different identity strategy. Also, FIDO2 authentication is not currently supported . And once Entra authentication is enabled, disabling it is not advisable. Forcefully deleting registry entries can cause unpredictable behavior .
+
+**The certificate requirement:** All connections to SQL Server using Microsoft Entra authentication require an encrypted connection. If the DBA has not set up a trusted SSL/TLS certificate, logins will fail with "The certificate chain was issued by an authority that is not trusted" . This is the same certificate issue I discussed in Chapter 7 for linked servers. Plan for it. Get a trusted certificate before you enable Entra authentication.
+
+---
+
+## 20.6 The Audit and Compliance Evidence Trail
+
+The auditors do not care about your intentions. They care about evidence. Arc gives you evidence.
+
+**The evidence sources:**
+
+**Azure Policy compliance reports.** These show which resources are compliant with which policies. For a SOC 2 audit, this is evidence that you have enforced configuration standards across the estate.
+
+**Defender for Cloud secure score.** This shows the security posture of your resources. The score is not a perfect measure, but it is a consistent, objective metric that demonstrates improvement over time.
+
+**Best practices assessment reports.** These show that you have evaluated your configuration against Microsoft's recommendations and have a process for remediation.
+
+**Azure Activity Log.** This shows every action taken on the Arc-enabled resource. Who enabled the assessment? Who changed the policy? Who applied the vulnerability assessment? The activity log is the audit trail for administrative actions .
+
+**The key point:** The evidence is generated automatically. You do not have to collect it manually. You do not have to assemble a binder for the auditor. The auditor can be given read-only access to the Azure portal and can verify the posture themselves. That is the value of the control plane.
+
+---
+
+## 🧪 Lab 20A: Enable Defender for SQL and Best Practices Assessment on an Arc-Enabled Instance
+
+**Objective:** Configure the security and assessment features on an Arc-enabled SQL Server instance and verify that the evidence is visible in Azure.
+
+**Prerequisites:**
+- An Arc-enabled SQL Server instance (from Lab 18A).
+- A Log Analytics workspace in the same subscription.
+- The required permissions: Log Analytics Contributor, Azure Connected Machine Resource Administrator, Monitoring Contributor.
+- TCP/IP enabled on the SQL Server instance.
+- `NT AUTHORITY\SYSTEM` as a member of `sysadmin` on the SQL Server instance.
+
+**Step 1: Enable Best Practices Assessment.**
+
+In the Azure portal, navigate to the Arc-enabled SQL Server resource. Select **Best practices assessment** from the left pane. Select your Log Analytics workspace from the dropdown. Select **Enable assessment** .
+
+**Step 2: Verify the assessment configuration.**
+
+After a few minutes, verify that the assessment is enabled. The default schedule is Sunday at midnight. You can trigger an on-demand assessment by selecting **Run assessment** from the same page.
+
+**Step 3: Enable Defender for SQL.**
+
+Navigate to Microsoft Defender for Cloud in the Azure portal. Go to **Environment settings**. Select your subscription. Under **Defender plans**, enable the **Databases** plan. Ensure that the **SQL Servers on Machines** component is enabled .
+
+**Step 4: Verify Defender deployment.**
+
+Go back to the Arc-enabled SQL Server resource. In the left pane, look for **Security** or **Defender for Cloud**. The vulnerability assessment results and threat detection status should be visible. If they are not visible immediately, wait up to 24 hours for the first scan to complete.
+
+**Step 5: Review the evidence.**
+
+Go to Azure Policy. Search for the policy compliance of your Arc-enabled resource. Go to Defender for Cloud. Review the secure score and the recommendations for the SQL Server instance. Go to Azure Activity Log for the resource. Verify that the enablement actions are recorded.
+
+**Expected output:** An Arc-enabled SQL Server instance with vulnerability assessment enabled, threat detection active, and compliance evidence visible in the Azure portal.
+
+> **⚠️ WARNING:** The Best Practices Assessment requires `NT AUTHORITY\SYSTEM` to have `sysadmin` permissions on the SQL Server instance. This is a broad permission grant. If your security policy prohibits it, you cannot use the assessment. Plan accordingly. The managed identity setup for SQL Server 2025 may provide an alternative in future releases, but it is not a replacement for the assessment requirement at this time.
+
+---
+
+## Chapter Summary
+
+Security is a posture, not a destination. Azure Arc extends the posture to on-premises SQL Server instances by projecting them into the Azure control plane.
+
+Defender for SQL Servers on Machines provides vulnerability assessment and threat detection. It requires the Azure Monitor Agent. Auto-provisioning handles the configuration at scale.
+
+Azure Policy enforces configuration standards. The built-in policies for Arc-enabled SQL Server enable best practices assessment and Defender for SQL automatically.
+
+Best Practices Assessment evaluates configuration against Microsoft's recommendations. It has specific prerequisites: TCP/IP enabled, `NT AUTHORITY\SYSTEM` in `sysadmin`, and firewall access to specific Azure endpoints.
+
+Microsoft Entra authentication on Arc-enabled SQL Server 2025 enables centralized identity management. It requires a trusted certificate and is not supported on failover cluster instances.
+
+The audit evidence is generated automatically. Azure Policy compliance, Defender secure score, assessment reports, and Activity Log provide the evidence trail that auditors require.
+
+**Next chapter:** We will cover patching, updates, and lifecycle management—the operational discipline that keeps your hybrid estate secure and supported until the last database is migrated or decommissioned.
+
+---
+
+## References and Source Notes
+
+- Best Practices Assessment prerequisites, permissions, firewall endpoints, and default schedule: Microsoft Learn, SQL Server enabled by Azure Arc security overview ; Microsoft Learn, Assess SQL Server enabled by Azure Arc .
+- Defender for SQL Servers on Machines overview, vulnerability assessment, and threat protection: Microsoft Learn, Defender for SQL Servers on Machines overview .
+- Defender auto-provisioning and PowerShell script for scale: Microsoft Learn, Enable Defender for SQL Servers on Machines at scale .
+- Built-in policy definitions for Arc-enabled SQL Server assessment and Defender configuration: Microsoft Learn, Azure Policy built-in definitions .
+- Microsoft Entra authentication setup for SQL Server via Arc, certificate requirements, and login syntax: Microsoft Learn, Configure Microsoft Entra authentication .
+- Managed identity for SQL Server 2025 Arc-enabled, limitations including FCI and FIDO2: Microsoft Learn, Managed identity for SQL Server .
+- SQL Server 2025 editions and Entra authentication support: Microsoft Learn, Editions and supported features .
+- Azure Activity Log for audit trail: Microsoft Learn, Security overview .
+
+**Verification Needed:** Defender for SQL pricing and the specific vulnerability assessment rules should be verified against current Microsoft documentation. The managed identity capability for SQL Server 2025 is new; verify the registry configuration steps against your specific version and update level. The `NT AUTHORITY\SYSTEM` sysadmin requirement for Best Practices Assessment may change in future releases.
+
+---
+
 
