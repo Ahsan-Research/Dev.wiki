@@ -6271,3 +6271,238 @@ Test DR at least annually. A failover group that has never been failed over is a
 
 ---
 
+# Chapter 26: Automation, DevOps, and Infrastructure as Code — From DBA to Platform Engineer
+
+**Book Title:** The SQL Server Migration Countdown — Updated Edition  
+**Author:** Ahsan Kabir  
+**Edition:** 2026–2027 Professional Reference  
+**Date:** November 2026  
+**Word Count:** ~4,900 (body)
+
+---
+
+I want to tell you about a client who rebuilt their entire production environment by hand. Every managed instance, every database, every firewall rule. They clicked through the Azure portal for six weeks. When they were done, they had a working environment and no way to reproduce it.
+
+Six months later, a developer accidentally deleted a resource group. The production database was gone. The backups were in a storage account that was also in the resource group. The recovery took four days. The root cause was not the deletion. It was the fact that nobody could rebuild the environment because the configuration existed only in the portal and in the memory of the DBA who clicked the buttons.
+
+That is the problem that infrastructure as code solves. Not just for disaster recovery, but for consistency, auditability, and the ability to test changes before they reach production. This chapter is about the automation and DevOps practices that turn your migration from a manual project into a repeatable engineering discipline.
+
+---
+
+## 26.1 Why Infrastructure as Code Matters for Migration
+
+I want to be clear about the value proposition. Infrastructure as code is not about being "cloud-native" or "modern." It is about three practical benefits that directly affect your migration.
+
+**Reproducibility.** You can rebuild your entire environment from a code repository. If a resource is deleted, you redeploy it. If you need a staging environment that mirrors production, you deploy the same template with different parameters. If you need to test a configuration change, you deploy it to a temporary environment, validate it, then deploy to production with confidence.
+
+**Consistency.** Every environment is configured the same way. The development instance has the same firewall rules, the same backup configuration, the same alerting rules as production. Drift is eliminated because the code is the source of truth, and the deployment process enforces it.
+
+**Auditability.** Every change to the infrastructure is a pull request. Every deployment is a pipeline run. The history is in Git. The compliance team can see who changed what and when. This is not just a DevOps nicety. It is an audit requirement for regulated industries.
+
+The Microsoft SQL team has been investing heavily in this area. The recent updates include SqlPackage 170.5 and SQL Projects SDK 2.3 (GA), which add deployment versioning, pre-plan scripts, and a force-Azure-compatibility export option . The Database Hub in Microsoft Fabric now supports code-based database changes through SQL project import and export APIs . The tooling is maturing. The migration is the time to adopt it.
+
+---
+
+## 26.2 The Toolchain: ARM, Bicep, Terraform, and SqlPackage
+
+There is no single "right" tool for infrastructure as code. There are tradeoffs. Let me give you the practical guidance I use with clients.
+
+**ARM templates** are the native Azure infrastructure-as-code format. They are JSON-based, verbose, and difficult to read and maintain. I do not recommend starting a new project with ARM templates. Use Bicep instead.
+
+**Bicep** is the domain-specific language that compiles to ARM templates. It is more readable, more concise, and has better tooling support. If you are deploying Azure resources—managed instances, SQL databases, networking, firewall rules—Bicep is the right choice. It is Microsoft's recommended path for new infrastructure-as-code projects.
+
+**Terraform** is the multi-cloud infrastructure-as-code tool. If your organization already uses Terraform for other cloud resources, use it for Azure SQL as well. The benefit is consistency across clouds. The tradeoff is that Terraform's Azure SQL provider may lag behind the latest Azure features. Check the provider documentation for the features you need before committing.
+
+**SqlPackage** is the tool for database schema deployment. It is not infrastructure as code in the same sense as Bicep or Terraform. It is the tool that takes a DACPAC (a compiled database schema) and applies it to a target database. The recent 170.5 release adds deployment versioning and pre-plan scripts, which improve the safety and traceability of schema changes .
+
+**The practical architecture:** Use Bicep (or Terraform) to deploy the infrastructure—the managed instance, the database, the firewall rules, the private endpoints. Use SqlPackage to deploy the schema—the tables, the stored procedures, the indexes. Use a CI/CD pipeline to orchestrate both. The infrastructure deployment runs first, then the schema deployment.
+
+---
+
+## 26.3 The CI/CD Pipeline: From Commit to Production
+
+The pipeline is the mechanism that enforces the discipline. Without a pipeline, infrastructure as code is just code that nobody deploys consistently.
+
+**The pipeline stages:**
+
+**Stage 1: Build.** The pipeline compiles the Bicep files to ARM templates. It compiles the SQL project to a DACPAC. It runs static analysis—linting for Bicep, schema validation for SQL. If anything fails, the pipeline stops.
+
+**Stage 2: Validate.** The pipeline deploys the infrastructure and schema to a temporary environment. It runs the smoke test against that environment. It compares the deployed schema to the expected schema. If anything fails, the pipeline stops. Nothing reaches production without passing validation.
+
+**Stage 3: Deploy to Staging.** The pipeline deploys to the staging environment, which mirrors production. The application team runs their integration tests. The DBA runs the performance validation. If anything fails, the pipeline stops.
+
+**Stage 4: Deploy to Production.** The pipeline deploys to production with an approval gate. The approval is a human decision, not an automated one. The person approving sees the validation results, the staging results, and the change summary. They click approve. The deployment runs.
+
+**The schema deployment safety:** Schema changes are the most dangerous part of database CI/CD. A column drop or a data type change can break the application. SqlPackage provides a `Script` action that generates the deployment script without executing it. You can review the script before you run it. For production deployments, always generate the script first, review it, then execute it. The pre-plan scripts in SqlPackage 170.5 allow you to run custom logic before the deployment, which is useful for data migrations that must happen before the schema change .
+
+---
+
+## 26.4 The Azure SQL Database Container: Local Development and CI/CD
+
+One of the most useful additions to the SQL toolchain in 2026 is the Azure SQL Database local development container. It is in public preview, and it changes how developers and DBAs test database changes.
+
+**What it is:** A Docker container that runs the Azure SQL Database engine locally. It supports x64 and ARM64 natively, including Apple Silicon. It does not require an Azure subscription. It is designed to let developers build and test against the same engine behavior they will see in production .
+
+**Why it matters for CI/CD:** Before this container, testing schema changes in a CI/CD pipeline required a live Azure SQL Database. That meant either a shared development database (which was always in an inconsistent state) or a per-pipeline database (which was expensive and slow to provision). The container eliminates both problems. The pipeline spins up a container, deploys the schema, runs the tests, and tears it down. The test environment is disposable, reproducible, and isolated.
+
+**The SQL Server 2025 parallel:** SQL Server 2025 introduced the `PREVIEW_FEATURES` database-scoped configuration, which allows you to try preview features safely before they reach general availability. The Azure SQL Database container is the local equivalent. You can test the behavior of Azure SQL Database features without deploying to Azure.
+
+**The limitation:** The container is not a production environment. It does not have the same resource limits, the same storage architecture, or the same high availability configuration as the cloud service. It is for development and testing, not for performance benchmarking or production validation. Use it for schema validation and application compatibility testing. Do not use it to validate production performance.
+
+---
+
+## 26.5 Policy as Code: Enforcing Governance Through Automation
+
+Infrastructure as code is not just about deploying resources. It is about enforcing the rules that keep your environment compliant.
+
+**Azure Policy as code:** You can define Azure Policy definitions and assignments in code, deploy them through the pipeline, and track changes in Git. This means the policy that requires TDE on all SQL databases is version-controlled. The policy that enforces a specific backup retention period is auditable. The policy that restricts which regions can host databases is deployed consistently across subscriptions.
+
+**The built-in policies for Azure SQL:** Microsoft provides built-in policy definitions for common SQL governance scenarios. These include policies for enabling Defender for SQL, enforcing TDE, requiring auditing, and configuring the SQL Server 2025 update policy on Managed Instance. You can assign these policies through code, with parameters that specify the desired configuration.
+
+**The compliance evidence:** When the auditor asks how you ensure that every database has TDE enabled, the answer is not "we have a process." The answer is "we have a policy assignment in code, deployed through a pipeline, with a compliance report that shows 100% enforcement." The policy is the control. The pipeline is the enforcement mechanism. The compliance report is the evidence.
+
+---
+
+## 26.6 The Migration-Specific Automation: Assessment and Deployment
+
+The migration itself can be automated. Not the entire migration—the decisions still require human judgment—but the repetitive parts can be scripted.
+
+**Automated assessment:** The assessment queries from Chapter 5 can be wrapped in a PowerShell script that runs against every instance in the estate and produces a consolidated report. The script can be scheduled to run weekly during the migration, so you always have current data.
+
+**Automated provisioning:** The target environments—managed instances, databases, firewall rules—can be deployed from Bicep templates. When you need a new environment for testing, you deploy it from code. When you need to rebuild an environment after a failure, you deploy it from code. The provisioning time drops from days to minutes.
+
+**Automated migration execution:** The DMS or LRS migration can be orchestrated through PowerShell or Azure CLI. For large estates, the automation is essential. The manual portal experience does not scale. The migration scripts can be version-controlled, tested in a staging environment, and executed consistently across databases.
+
+**The SQL Server 2025 migration tooling:** The Microsoft SQL team has been investing in migration automation. The Modernize CLI (App+DB) delivers an end-to-end assessment that evaluates an application and its database dependencies as a single workload . The Azure Arc migration path now includes agentic assessment and migration optimization through Database Hub . These tools reduce the manual effort, but they do not eliminate the need for judgment. You still need to review the assessment, make the decisions, and validate the outcome.
+
+---
+
+## 🧪 Lab 26A: Deploy an Azure SQL Database Using Bicep and GitHub Actions
+
+**Objective:** Create a Bicep template for an Azure SQL Database and a GitHub Actions pipeline that deploys it.
+
+**Prerequisites:**
+- An Azure subscription.
+- A GitHub repository.
+- Azure credentials configured as a GitHub secret (service principal with Contributor access).
+
+**Step 1: Create the Bicep template.**
+
+Create a file named `sqldb.bicep` with the following content (simplified for the lab):
+
+```bicep
+param location string = resourceGroup().location
+param serverName string
+param databaseName string
+param adminLogin string
+param adminPassword string
+
+resource sqlServer 'Microsoft.Sql/servers@2023-08-01-preview' = {
+  name: serverName
+  location: location
+  properties: {
+    administratorLogin: adminLogin
+    administratorLoginPassword: adminPassword
+    version: '12.0'
+  }
+}
+
+resource sqlDatabase 'Microsoft.Sql/servers/databases@2023-08-01-preview' = {
+  parent: sqlServer
+  name: databaseName
+  location: location
+  sku: {
+    name: 'GP_Gen5_2'
+    tier: 'GeneralPurpose'
+  }
+}
+```
+
+**Step 2: Create the GitHub Actions workflow.**
+
+Create a file named `.github/workflows/deploy-sqldb.yml`:
+
+```yaml
+name: Deploy Azure SQL Database
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'sqldb.bicep'
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Azure Login
+        uses: azure/login@v2
+        with:
+          creds: ${{ secrets.AZURE_CREDENTIALS }}
+
+      - name: Deploy Bicep
+        uses: azure/arm-deploy@v2
+        with:
+          resourceGroupName: 'YourResourceGroup'
+          template: ./sqldb.bicep
+          parameters: >
+            serverName=sqlserver-${{ github.run_id }}
+            databaseName=sqldb-${{ github.run_id }}
+            adminLogin=sqladmin
+            adminPassword=${{ secrets.SQL_ADMIN_PASSWORD }}
+```
+
+**Step 3: Configure the secrets.**
+
+In the GitHub repository settings, add:
+- `AZURE_CREDENTIALS`: The service principal credentials in JSON format.
+- `SQL_ADMIN_PASSWORD`: The SQL administrator password.
+
+**Step 4: Commit and push.**
+
+Commit both files and push to the `main` branch. The pipeline runs automatically.
+
+**Step 5: Verify the deployment.**
+
+In the Azure portal, verify that the SQL server and database were created. Check the GitHub Actions run log for success.
+
+**Expected output:** A working GitHub Actions pipeline that deploys an Azure SQL Database from a Bicep template.
+
+> **⚠️ WARNING:** Do not store secrets in the Bicep template or the workflow file. Use GitHub secrets. Rotate the SQL admin password regularly. The service principal should have the minimum permissions required for deployment, not Contributor on the entire subscription.
+
+---
+
+## Chapter Summary
+
+Infrastructure as code is not optional for a migration. It is the discipline that makes your environment reproducible, consistent, and auditable.
+
+Bicep is the recommended tool for Azure infrastructure. Terraform is the alternative if your organization already uses it. SqlPackage is the tool for schema deployment. The CI/CD pipeline orchestrates both.
+
+The pipeline stages are Build, Validate, Deploy to Staging, and Deploy to Production. Schema changes are the most dangerous part. Always generate the deployment script, review it, then execute it.
+
+The Azure SQL Database local container is a new tool for local development and CI/CD. It runs the Azure SQL Database engine locally, without an Azure subscription. Use it for schema validation and application testing, not for production performance benchmarking.
+
+Policy as code enforces governance. Define policies in code, deploy them through the pipeline, and use the compliance reports as audit evidence.
+
+The migration itself can be automated. Assessment, provisioning, and migration execution can be scripted. The decisions still require human judgment.
+
+**Next chapter:** We will move into Part VII and cover the industry case studies—financial services, healthcare, and e-commerce. These are the real-world scenarios that show how the principles in this book apply to the most demanding verticals.
+
+---
+
+## References and Source Notes
+
+- SqlPackage 170.5 and SQL Projects SDK 2.3 GA with deployment versioning, pre-plan scripts, and force-Azure-compatibility export: Microsoft Developer Blogs, Ignite 2026 roundup .
+- Azure SQL Database local development container public preview, ARM64 support, and local testing without Azure subscription: Microsoft Developer Blogs .
+- SQL project database-definition import and export APIs, CI/CD pre- and post-deployment scripts, and maximum vCore limits: Microsoft Developer Blogs, PASS Summit West roundup .
+- Modernize CLI (App+DB) end-to-end assessment and Azure Arc agentic assessment/migration optimization: Microsoft Developer Blogs, Ignite 2026 roundup .
+- Database Hub agentic assessment and Copilot integration: Microsoft Developer Blogs .
+
+**Verification Needed:** The Azure SQL Database container preview status and feature set should be verified against current Microsoft documentation before relying on it for CI/CD. The SqlPackage and SQL Projects SDK versions should be confirmed for your toolchain. The GitHub Actions workflow in the lab is simplified; production pipelines should include proper validation, approval gates, and rollback procedures.
+
+---
+
+
+
