@@ -8,6 +8,1426 @@
 
 ---
 
+
+# Chapter 21: Patching, Updates, and Lifecycle Management — The Operational Discipline That Outlives the Migration
+
+
+
+---
+
+I want to tell you about a conversation I had with a client's security team that changed how I think about patching.
+
+We were reviewing their migration plan. The database migration was on schedule. The cutover was six weeks away. Then the security lead asked a question that stopped the meeting: "What is your patching cadence for the on-premises instances that are not migrating until Q3?"
+
+The DBA said, "We patch quarterly, unless there is a critical security update."
+
+The security lead nodded. Then she said, "And what happens when Microsoft stops releasing patches for SQL Server 2016 in July 2026, but your Q3 migration slips to Q4 because the application vendor needs more testing time?"
+
+Silence.
+
+That is the lifecycle trap. The migration plan assumes the source environment stays supported until the cutover. The calendar does not care about your plan. SQL Server 2016 reached end of extended support in July 2026. If your migration slips, you are running an unsupported database while you wait.
+
+This chapter is about the operational discipline that keeps your estate secure and supported through the migration window and beyond. It is not glamorous. It is not the part of the project that gets executive attention. But it is the difference between a migration that completes cleanly and one that stumbles into a compliance finding because the source outlived its support window.
+
+---
+
+## 21.1 The Patching Dilemma: Who Owns What on Each Platform
+
+The first thing you need to understand about patching in a hybrid environment is that the responsibility model changes depending on where the database lives. This is not a minor detail. It determines who gets woken up at 2 AM when a security bulletin drops.
+
+**SQL Server on Azure VMs:** You own the patching. Microsoft patches the underlying host infrastructure, but the guest OS and the SQL Server instance are your responsibility. The SQL IaaS Agent Extension can automate patching, but you configure the schedule and you verify the outcome. If a patch breaks something, you roll it back.
+
+**Azure SQL Managed Instance:** Microsoft owns the patching. The instance receives updates on a schedule determined by the update policy you selected. You can configure a maintenance window to control when updates are applied, but you cannot indefinitely defer them. If an update introduces a regression, your options are limited: you can open a support case, but you cannot roll back the platform update yourself.
+
+**Azure SQL Database:** Microsoft owns the patching, completely. There is no maintenance window configuration at the database level (though there are some controls at the server level). The database receives updates on Microsoft's schedule. You have no visibility into what is being patched and no control over when.
+
+**The trainer's note:** If you are migrating to Managed Instance, the update policy decision from Chapter 12 is a patching decision. The SQL Server 2025 update policy aligns your database format with SQL Server 2025 and gates access to features like Optimized Locking and DOP Feedback . The Always-up-to-date policy gives you the newest features faster but removes your ability to restore to SQL Server 2025 or configure bidirectional failover with the link feature . Choose based on your operational requirements, not just the feature list.
+
+---
+
+## 21.2 The SQL Server 2025 Update Cadence: What to Expect
+
+SQL Server 2025 is now shipping cumulative updates on a regular cadence. As of November 2026, the current build is CU11 (17.0.5065.9), released on November 12, 2026 . The CU cadence has been roughly monthly since the initial release.
+
+**What the CUs contain:** Cumulative updates include both security fixes and non-security bug fixes. They are cumulative, meaning CU11 includes all fixes from CU1 through CU10. You do not need to install intermediate CUs. You install the latest one.
+
+**The GDR releases:** Microsoft also releases GDR (General Distribution Release) updates that contain only security fixes, no non-security fixes. These are for organizations that want the minimum change footprint. The current GDR is 17.0.1155.3, also released in November 2026 .
+
+**The decision:** Most organizations should be on the CU cadence. The non-security fixes in CUs address real bugs that affect real workloads. The GDR cadence is for organizations with strict change control that cannot absorb non-security changes on a monthly basis. If you are on GDR, you are accepting that known bugs will not be fixed until the next GDR release.
+
+**The SQL Server 2025 CU11 security fixes:** This is worth noting because it illustrates why patching matters. CU11 includes a significant number of security hardening fixes for replication, SQL Server Agent, and PolyBase . If you are running replication in your environment (and many enterprises are), this CU is not optional. The fixes address input validation, authorization checks, and information disclosure vulnerabilities.
+
+---
+
+## 21.3 The 2027 Monitoring Retirement: A Patching-Adjacent Deadline
+
+I covered the monitoring retirement in Chapter 19, but it belongs here too because it is a lifecycle event that affects your patching strategy.
+
+Microsoft is retiring its legacy on-premises monitoring tools in early 2027. This is not a SQL Server patch. It is a platform change. But it affects how you verify that your patches were applied correctly.
+
+If your patching verification process depends on SQL Server Profiler traces or SCOM dashboards, that process will break in 2027. You need to move your verification to Extended Events and Azure Monitor before the retirement date.
+
+**The practical implication:** Do not schedule a major patching cycle for Q1 2027 without first validating that your monitoring and verification tooling is functional on the new stack. You do not want to apply a CU and then discover that you cannot verify the outcome because your monitoring tool has been retired.
+
+---
+
+## 21.4 The Hybrid Patching Strategy: Coordinating Across Platforms
+
+If you have a hybrid estate during migration—some databases on-premises, some in Azure—you have a coordination problem. The on-premises instances follow your patching schedule. The Managed Instance follows Microsoft's schedule. The Azure VMs follow your schedule, but the underlying host is patched by Microsoft on a different cadence.
+
+**The coordination principles:**
+
+**Align the SQL Server build versions.** If you are using the Managed Instance link or any form of replication between on-premises and Azure, the source and target should be on compatible build versions. A major version mismatch can break replication. A CU mismatch is usually fine, but the source should not be more recent than the target if you are failing over to the target.
+
+**Test patches on the target first.** If you are migrating to Managed Instance, you do not control when the instance is patched. But you can control when you test your application against the new build. Before a major CU that you know is coming (check the SQL Server release notes), run your application smoke test against a staging Managed Instance that has already received the update.
+
+**Document the patching responsibility matrix.** For every database in your estate, document who is responsible for patching, what the cadence is, and what the verification process is. This document should be part of your migration runbook, not an afterthought.
+
+| **Platform** | **Patching Owner** | **Cadence** | **Your Verification** |
+|:---|:---|:---|:---|
+| SQL Server on Azure VMs | You (guest OS and SQL) | Your schedule (via SQL IaaS Extension) | Check SQL error log, query `@@VERSION` |
+| Azure SQL Managed Instance | Microsoft (with maintenance window) | Microsoft schedule (policy-dependent) | Check portal for update status, query `@@VERSION` |
+| Azure SQL Database | Microsoft | Microsoft schedule | Query `@@VERSION`, check portal |
+| On-premises SQL Server | You | Your schedule | Check SQL error log, query `@@VERSION` |
+
+---
+
+## 21.5 The ESU Countdown: Keeping Unsupported Instances Secure Until Migration
+
+This is the uncomfortable part. If you have SQL Server 2016 or 2017 instances that are not migrating until 2027 or later, you are running unsupported software. The ESU bridge is the only thing keeping you compliant and secure.
+
+**The ESU reality for SQL Server 2016:** Support ended in July 2026. ESU is available for three years, through July 2029. After that, there is no legal, supported way to run SQL Server 2016.
+
+**The ESU reality for SQL Server 2017:** Support ends in October 2027. ESU will be available after that, but the pricing escalates and the window is finite.
+
+**What ESU actually gives you:** Security updates only. Not bug fixes. Not feature updates. Not support for new compatibility levels. If you have a non-security bug that is causing production problems, ESU will not fix it. You live with it until you migrate.
+
+**The operational discipline for ESU instances:**
+
+**Apply every ESU security update promptly.** The whole point of ESU is security. If you are paying for it and not applying the patches, you are paying for nothing. Schedule the ESU patches on the same cadence as your supported instances.
+
+**Monitor for vulnerabilities actively.** Unsupported software is a target. Security researchers know that SQL Server 2016 instances are not receiving regular patches. If a vulnerability is discovered and Microsoft does not release an ESU patch (because it is not rated critical), you are exposed. Keep your firewall rules tight. Limit network access to the instance.
+
+**Document the decommission date.** Every ESU instance should have a planned decommission date in the project plan. The ESU bridge has a hard stop in 2029. The decommission date should be before that, not on that date.
+
+---
+
+## 21.6 Automating Patching with Azure Arc and Automation
+
+If you have Arc-enabled SQL Server instances on-premises or on Azure VMs, you can automate the patching process using Azure Automation and the SQL IaaS Agent Extension.
+
+**The automation path:**
+
+**Step 1: Register the SQL Server VMs with the SQL IaaS Agent Extension.** This is required for automated patching. The extension provides the management plane for patching, backup, and other operational tasks.
+
+**Step 2: Configure the patching schedule.** In the Azure portal, navigate to the SQL virtual machine resource. Select "Patching." Configure the schedule: day of week, time, and maintenance window duration.
+
+**Step 3: Configure the patch classification.** You can choose to apply all patches, or only critical security updates, or only CU updates. The classification depends on your change control policy.
+
+**Step 4: Set up notifications.** Configure alerts for patch success and failure. If a patch fails, you need to know immediately, not when the next scheduled patching window arrives.
+
+**Step 5: Verify.** After the patching window, query `@@VERSION` on the instance to confirm the build number. Check the SQL Server error log for any errors during startup.
+
+**The Arc-enabled on-premises path:** If the SQL Server instance is Arc-enabled but running on-premises (not on an Azure VM), the automation options are more limited. The SQL IaaS Agent Extension is designed for Azure VMs. For on-premises Arc-enabled instances, you can use Azure Automation runbooks to execute patching scripts, but the integration is not as seamless.
+
+---
+
+## 🧪 Lab 21A: Configure Automated Patching for a SQL Server on Azure VM
+
+**Objective:** Configure automated patching for a SQL Server on Azure VM using the SQL IaaS Agent Extension and verify the patch was applied.
+
+**Prerequisites:**
+- A SQL Server on Azure VM registered with the SQL IaaS Agent Extension.
+- Access to the Azure portal with appropriate permissions.
+- A maintenance window defined.
+
+**Step 1: Verify the SQL IaaS Agent Extension is registered.**
+
+In the Azure portal, navigate to the SQL virtual machine resource. Verify that the status shows "Registered" and the management mode is "Full."
+
+```powershell
+# Or verify via PowerShell
+Get-AzSqlVM -ResourceGroupName "YourRG" -Name "YourSQLVM" | Select-Object SqlManagementType
+```
+
+**Step 2: Configure the patching schedule.**
+
+In the SQL virtual machine resource, select **Patching** from the left menu. Select **Enable**. Configure the schedule:
+- **Day of week:** Sunday (or your preferred day)
+- **Start time:** 2:00 AM (or your maintenance window)
+- **Maintenance window duration:** 60 minutes (adjust based on your patch size)
+- **Patch classification:** Critical or All (depending on your policy)
+
+**Step 3: Verify the configuration.**
+
+After saving, verify that the patching schedule is active.
+
+```powershell
+# Verify patching configuration
+Get-AzSqlVMPatchingSettings -ResourceGroupName "YourRG" -SqlVMName "YourSQLVM"
+```
+
+**Step 4: Trigger an on-demand patch assessment (optional).**
+
+You can trigger a patch assessment to see what patches are available without applying them.
+
+```powershell
+# Trigger assessment
+Start-AzSqlVMPatchAssessment -ResourceGroupName "YourRG" -SqlVMName "YourSQLVM"
+
+# Check results
+Get-AzSqlVMPatchAssessment -ResourceGroupName "YourRG" -SqlVMName "YourSQLVM"
+```
+
+**Step 5: Verify after the patching window.**
+
+After the scheduled patching window, connect to the SQL Server instance and query the version.
+
+```sql
+SELECT @@VERSION AS SQLVersion;
+```
+
+Compare the build number to the expected build from the Microsoft release notes .
+
+**Expected output:** A SQL Server on Azure VM with automated patching configured and verified. The build number should match the latest CU or GDR for your SQL Server version.
+
+> **⚠️ WARNING:** Automated patching can restart the SQL Server service and the VM. Schedule the patching window during a maintenance window that is approved by the business. Test the patching process on a non-production VM before enabling it on production.
+
+---
+
+## Chapter Summary
+
+Patching and lifecycle management are the operational disciplines that keep your estate secure and supported through the migration window and beyond.
+
+The patching responsibility model changes by platform. You own patching on Azure VMs. Microsoft owns it on Managed Instance and Azure SQL Database. The update policy you select determines what features you get and what rollback capabilities you retain.
+
+SQL Server 2025 is on a monthly CU cadence. The current build is CU11 (November 2026). The CUs contain security and non-security fixes. Apply them unless you have a documented reason to be on the GDR cadence.
+
+The 2027 monitoring retirement affects your ability to verify patches. Migrate your verification tooling to Extended Events and Azure Monitor before the retirement date.
+
+For hybrid estates, align SQL Server builds, test patches on the target, and document the responsibility matrix.
+
+ESU instances require active management. Apply every security update. Monitor for vulnerabilities. Document the decommission date. The ESU bridge has a hard stop in 2029.
+
+Automate patching with the SQL IaaS Agent Extension and Azure Automation where possible. Verify after every patching window.
+
+**Next chapter:** We will move into Part VI and tackle performance tuning in the Azure environment—the "it was fast on-premises" problem, the Azure-specific wait stats, and the query tuning strategies that work when the storage architecture is different.
+
+---
+
+## References and Source Notes
+
+- Managed Instance update policy feature comparison, SQL Server 2025 update policy default, and Always-up-to-date limitations: Microsoft Learn, Update policy for Azure SQL Managed Instance .
+- SQL Server 2025 CU11 (17.0.5065.9) and GDR (17.0.1155.3) build numbers and release dates: Microsoft Support, Latest updates and version history for SQL Server .
+- SQL Server 2025 CU11 security hardening fixes for replication, SQL Server Agent, and PolyBase: Microsoft Support, KB5129223 .
+- SQL Server 2025 breaking changes for linked servers and replication encryption: Microsoft Learn, Breaking changes to Database Engine features in SQL Server 2025 .
+- SQL Server 2025 supported upgrade paths from SQL Server 2014 SP3 and later: Microsoft Learn, Supported version and edition upgrades .
+
+**Verification Needed:** The SQL Server 2025 CU cadence and build numbers should be verified against the Microsoft release notes at the time of publication. The specific patching automation cmdlets for the SQL IaaS Agent Extension may vary by module version. The ESU pricing and availability for SQL Server 2016 and 2017 should be confirmed with your Microsoft licensing representative.
+
+---
+
+
+# Chapter 22: Performance Tuning in the Azure Environment — The "It Was Fast On-Premises" Problem
+
+
+
+---
+
+I want to tell you about the first time a client said to me, "The database is slower in Azure, and I don't know why."
+
+We had migrated a 400GB OLTP database from a physical server with a local SAN to Azure SQL Managed Instance General Purpose. The cutover was clean. The data was intact. The application connected. But the users noticed immediately. Reports that took eight seconds on-premises took twenty-two seconds on Managed Instance. The DBA checked CPU. It was fine. He checked memory. It was fine. He checked the query plans. They were identical to the on-premises plans.
+
+The problem was not the plan. It was the storage latency. The on-premises SAN had 2ms read latency. General Purpose Managed Instance uses remote storage with 5–10ms latency. For a workload that was doing thousands of small random reads per second, that difference was cumulative. Every read was a few milliseconds slower. Multiply that by a million reads, and the report goes from eight seconds to twenty-two.
+
+That is the "it was fast on-premises" problem. It is not a bug. It is an architectural difference. And the fix is not always to throw more compute at it. Sometimes the fix is to understand what Azure is actually doing and to tune for the platform you are on, not the platform you left.
+
+This chapter is about performance tuning in Azure. The wait statistics that mean something different. The resource limits that are hard ceilings. The query tuning strategies that work when the storage architecture has changed. And the SQL Server 2025 features that can help—if you understand what they actually do.
+
+---
+
+## 22.1 The Azure Resource Model: Ceilings, Not Bottlenecks
+
+On-premises, performance tuning is about finding the bottleneck and eliminating it. You have a fixed amount of CPU, memory, and I/O. The bottleneck is whichever resource runs out first. You add more of that resource, or you reduce consumption.
+
+In Azure, the model is different. You have **resource limits**—hard ceilings that are enforced by the platform. When you hit the ceiling, you are throttled. It does not matter that the underlying hardware has more capacity. The platform enforces the limit you paid for.
+
+**For Azure SQL Database**, the limits are exposed in `sys.dm_db_resource_stats`. This view shows CPU, data I/O, log write, and worker utilization as a percentage of the limit. If CPU is at 100%, you are being throttled. If data I/O is at 100%, you are being throttled. The DMV tells you which resource is the constraint .
+
+**For Managed Instance**, the limits depend on the service tier and the hardware generation. General Purpose and Business Critical have different storage architectures and different limits. The `sys.dm_user_db_resource_governance` view shows the resource governance limits for the instance.
+
+**For SQL Server on Azure VMs**, the limits are the VM size caps. The VM has a maximum IOPS and throughput, regardless of how many disks you attach. If you attach four Premium SSDs that can each do 5,000 IOPS, but the VM size caps at 12,800 IOPS, you get 12,800. The VM-level cap is the ceiling.
+
+**The tuning principle:** In Azure, you do not tune to eliminate the bottleneck. You tune to stay below the ceiling. If you are consistently hitting the CPU ceiling, you either need more CPU (scale up) or less CPU consumption (tune queries). If you are hitting the I/O ceiling, you need more IOPS (scale up or change tier) or less I/O consumption (tune queries, add indexes).
+
+---
+
+## 22.2 The Wait Statistics That Mean Something Different in Azure
+
+I covered wait statistics in Chapter 6. In Azure, some of them mean something different than they did on-premises.
+
+**PAGEIOLATCH vs. IO_QUEUE_LIMIT.** On-premises, `PAGEIOLATCH_SH` and `PAGEIOLATCH_EX` indicate storage latency. In Azure, they still indicate storage latency, but the cause is different. If you see `PAGEIOLATCH` waits on Azure SQL Database, it usually means you are hitting the data I/O limit for your service tier. The storage is not slow. The platform is throttling you. The fix is to reduce I/O consumption or scale up to a tier with more I/O capacity.
+
+`IO_QUEUE_LIMIT` is an Azure-specific wait type. It indicates that the I/O queue depth has reached the limit for your service tier. This is a hard ceiling. You cannot tune your way past it. You need more I/O capacity.
+
+**INSTANCE_LOG_GOVERNOR on Managed Instance.** This wait type indicates that the log generation rate is being throttled. Managed Instance enforces a log rate limit. If your workload generates log faster than the limit, you will see this wait. The limit depends on the service tier and the hardware. The fix is to reduce log generation (smaller transactions, fewer index rebuilds) or move to a tier with a higher log rate limit.
+
+**RBIO_RG_* waits in Hyperscale.** If you are on Azure SQL Database Hyperscale, you may see wait types that start with `RBIO_RG_`. These indicate that log consumption is being delayed by a secondary replica, a page server, or the log service. The Hyperscale architecture distributes log processing across multiple components. If one component falls behind, the log rate is reduced. The `sys.dm_hs_database_log_rate()` function provides details on which component is the constraint .
+
+**The translation table:** When you see a wait type in Azure that you did not see on-premises, do not assume it is a SQL Server problem. Look it up. It is probably a platform limit. The fix is usually to adjust the tier or reduce consumption, not to rewrite the query.
+
+---
+
+## 22.3 Query Store: The Most Important Tool You Are Not Using Enough
+
+I mentioned Query Store in earlier chapters. In Azure, it is not just useful. It is essential.
+
+**Why Query Store matters more in Azure:** The platform enforces limits. If a query regresses and starts consuming more CPU or I/O than it did before, you will hit the ceiling faster. Query Store tells you which queries are consuming the most resources, which queries have regressed, and which plans changed.
+
+**The baseline workflow:** Before you migrate, capture the top queries by CPU, by logical reads, and by duration on the source. After migration, compare the target to the baseline. If a query that was in the top 20 on-premises is now consuming 40% of the CPU on Azure, it regressed. Query Store will show you the plan change.
+
+**Forcing plans:** If a query regressed because the optimizer chose a different plan, you can force the old plan with `sp_query_store_force_plan`. This is a temporary fix, not a permanent solution. But it buys you time to investigate and tune properly.
+
+**The SQL Server 2025 enhancement:** Query Store now captures performance on readable secondaries by default . If you are using Always On Availability Groups on Azure VMs, this means you can monitor query performance on the secondary replicas, not just the primary. This is valuable for read-scale-out architectures.
+
+---
+
+## 22.4 The SQL Server 2025 Features That Actually Help
+
+SQL Server 2025 includes several intelligent query processing features that can improve performance without manual tuning. But they come with caveats. I am going to tell you which ones matter for migration and what to watch out for.
+
+**Optional Parameter Plan Optimization (OPPO).** This is the feature that has the most immediate impact for common application patterns. If you have queries with `WHERE col = @p OR @p IS NULL`, OPPO generates separate plans for the NULL and NOT NULL cases. The improvement can be dramatic. I have seen queries go from millions of reads to thousands .
+
+The caveat: OPPO requires compatibility level 170. If you are staging your compatibility level upgrade as I recommended in Chapter 7, you will not get OPPO until you reach 170. Plan for this in your optimization timeline.
+
+**Parameter Sensitive Plan (PSP) optimization.** PSP generates multiple plans for queries where different parameter values produce different cardinality estimates. This is the feature that fixes parameter sniffing. It has been available since SQL Server 2022, but it is more aggressive at level 170.
+
+The caveat: PSP can change plans that were working fine. Use Query Store to detect regressions and force plans if needed.
+
+**Degree of Parallelism (DOP) feedback.** This is now on by default in SQL Server 2025 . It learns the optimal DOP for a query based on historical performance and persists the correction through Query Store. The caveat: if you had instance-level MAXDOP configured as a workaround for a specific query, DOP feedback might conflict with it. Check your MAXDOP settings after migration.
+
+**Cardinality Estimation (CE) feedback for expressions.** This extends CE feedback to expressions, not just columns. It can correct row estimate errors for things like `WHERE YEAR(OrderDate) = @year` . The caveat: if your workload was tuned around a bad estimate, CE feedback might "fix" it and change performance. Test with Query Store forced plans as a safety net.
+
+**The compatibility level warning.** Microsoft's own guidance and community experience confirm that flipping directly from an old compatibility level to 170 can cause performance regressions . The recommended approach is to stage the upgrade: run at the old level for a week or two with Query Store enabled, then flip to 170, then use Query Store to find and fix regressions.
+
+---
+
+## 22.5 The Storage Tuning That Actually Matters
+
+Storage is where most Azure performance problems originate. The compute is usually fine. The memory is usually fine. The storage is where the architectural difference between on-premises and Azure shows up.
+
+**For Managed Instance General Purpose:** The storage uses remote page blobs. The latency is 5–10ms, not the 1–2ms you might have had on-premises. If your workload is sensitive to read latency—many small random reads—you will feel the difference. The fix is either to move to Business Critical (local SSD, 1–2ms latency) or to reduce the number of reads (add indexes, optimize queries).
+
+**The Next-gen General Purpose option:** If you are on General Purpose and the latency is a problem, check whether Next-gen General Purpose is available in your region. It uses managed disks instead of page blobs and offers better storage performance at the same baseline cost. It is the better choice for new deployments.
+
+**For SQL Server on Azure VMs:** The storage tuning is more direct. You control the disk configuration. The key decisions: Premium SSD v2 for data and log (independent IOPS and throughput), tempdb on local ephemeral SSD, host caching Read-only for data and None for logs. The VM-level IOPS cap is the constraint you need to design around.
+
+**The tempdb trap:** On Azure VMs, tempdb on the local D: drive is the single most impactful storage optimization. The local SSD offers microsecond latency. If you are running tempdb on a remote disk, you are leaving performance on the table.
+
+---
+
+## 22.6 The Application Tuning That Azure Demands
+
+Azure is less forgiving of inefficient application patterns than on-premises. On-premises, you could throw hardware at a chatty application. In Azure, the resource limits and the per-operation cost make chatty applications expensive and slow.
+
+**The chatty application problem:** An application that makes many small round trips to the database—one query per row, one call per lookup—performs poorly in Azure. The network latency between the application and the database is higher than it was on-premises, especially if the application is not co-located with the database. The fix is to batch operations, use stored procedures, or reduce the number of round trips.
+
+**The connection pooling problem:** If the application opens and closes connections frequently, it will suffer in Azure. Connection establishment is slower, especially for serverless databases that may have paused. Use connection pooling. Keep connections alive.
+
+**The retry logic problem:** I mentioned this in Chapter 7. If the retry logic is configured to retry all exceptions, it will retry constraint violations and deadlocks, creating duplicate data or masking problems. Configure retry logic to handle only transient faults.
+
+**The parameterization problem:** Ad-hoc queries that are not parameterized cause compilation storms. On-premises, the plan cache could absorb this. In Azure, the resource limits make compilation storms more visible. Use parameterized queries or `sp_executesql`. SQL Server 2025 includes `OPTIMIZED_SP_EXECUTESQL` to reduce compilation storms by treating `sp_executesql` like stored procedures for compilation .
+
+---
+
+## 🧪 Lab 22A: Diagnose and Resolve a Post-Migration Performance Regression
+
+**Objective:** Use Query Store and wait statistics to diagnose a performance regression after migration and resolve it.
+
+**Prerequisites:**
+- A migrated database on Azure SQL Managed Instance or Azure SQL Database.
+- Query Store enabled on the database.
+- A baseline of top queries by CPU and logical reads from the source.
+
+**Step 1: Identify the regression.**
+
+Query Query Store for queries where the average CPU or duration has increased significantly since migration.
+
+```sql
+SELECT TOP 10
+    q.query_id,
+    p.plan_id,
+    rs.count_executions,
+    CAST(rs.avg_cpu_time / 1000.0 AS decimal(18, 2)) AS avg_cpu_ms,
+    CAST(rs.avg_duration / 1000.0 AS decimal(18, 2)) AS avg_duration_ms,
+    rs.avg_logical_io_reads,
+    qt.query_sql_text
+FROM sys.query_store_runtime_stats AS rs
+JOIN sys.query_store_plan AS p ON p.plan_id = rs.plan_id
+JOIN sys.query_store_query AS q ON q.query_id = p.query_id
+JOIN sys.query_store_query_text AS qt ON qt.query_text_id = q.query_text_id
+WHERE rs.last_execution_time > DATEADD(hour, -24, GETUTCDATE())
+ORDER BY rs.avg_cpu_time DESC;
+```
+
+**Step 2: Check the wait statistics.**
+
+Check the current wait statistics to identify the resource constraint.
+
+```sql
+SELECT TOP 10
+    wait_type,
+    wait_time_ms / 1000.0 AS wait_time_seconds,
+    waiting_tasks_count,
+    wait_time_ms / NULLIF(waiting_tasks_count, 0) AS avg_wait_ms
+FROM sys.dm_os_wait_stats
+WHERE wait_type NOT IN (
+    'CLR_SEMAPHORE', 'LAZYWRITER_SLEEP', 'RESOURCE_QUEUE',
+    'SLEEP_TASK', 'SLEEP_SYSTEMTASK', 'SQLTRACE_BUFFER_FLUSH',
+    'WAITFOR', 'LOGMGR_QUEUE', 'CHECKPOINT_QUEUE'
+)
+ORDER BY wait_time_ms DESC;
+```
+
+If the top wait is `PAGEIOLATCH` or `IO_QUEUE_LIMIT`, you are I/O-bound. If it is `RESOURCE_SEMAPHORE`, you are memory-bound. If it is `CXPACKET` or `CXCONSUMER`, you are parallelism-bound.
+
+**Step 3: Force the old plan (temporary fix).**
+
+If Query Store shows that the query regressed because the plan changed, force the old plan.
+
+```sql
+EXEC sp_query_store_force_plan @query_id = <query_id>, @plan_id = <old_plan_id>;
+```
+
+**Step 4: Investigate and tune.**
+
+Use the execution plan to identify the root cause. Check for missing indexes, stale statistics, or query patterns that are not optimal for the Azure storage architecture. Add indexes or rewrite the query as needed.
+
+**Step 5: Remove the forced plan.**
+
+Once the query is tuned and performing well, remove the forced plan so the optimizer can choose the best plan naturally.
+
+```sql
+EXEC sp_query_store_unforce_plan @query_id = <query_id>, @plan_id = <old_plan_id>;
+```
+
+**Expected output:** A diagnosed performance regression with a documented root cause and a resolved query plan.
+
+> **⚠️ WARNING:** Forcing a plan is a temporary fix, not a permanent solution. If you force a plan and forget to remove it, the query will use that plan forever, even if a better plan becomes available. Track your forced plans and review them regularly.
+
+---
+
+## Chapter Summary
+
+Azure performance tuning is not the same as on-premises tuning. The platform enforces resource limits—hard ceilings that you cannot tune past. You tune to stay below the ceiling, not to eliminate the bottleneck.
+
+Wait statistics mean something different in Azure. `PAGEIOLATCH` and `IO_QUEUE_LIMIT` indicate platform throttling, not storage hardware problems. `INSTANCE_LOG_GOVERNOR` and `RBIO_RG_*` waits indicate log rate limits. The fix is usually to adjust the tier or reduce consumption.
+
+Query Store is essential. It tells you which queries regressed, which plans changed, and where the resource consumption is concentrated. Force plans as a temporary fix. Investigate and tune as the permanent solution.
+
+SQL Server 2025 features—OPPO, PSP, DOP feedback, CE feedback—can help, but they require compatibility level 170 and they change plans. Stage the compatibility level upgrade. Use Query Store as your safety net.
+
+Storage is where most Azure performance problems originate. General Purpose latency is higher than on-premises SAN. Business Critical is the fix for latency-sensitive workloads. On Azure VMs, Premium SSD v2 and tempdb on local SSD are the key optimizations.
+
+Application tuning matters more in Azure. Chatty applications, frequent connection open/close, broad retry logic, and non-parameterized queries all perform worse in Azure than on-premises.
+
+**Next chapter:** We will cover SQL Server 2025 feature validation post-migration—the specific queries to verify that Optimized Locking, OPPO, and the feedback features are actually engaged, and the process for confirming that the features you paid for are working.
+
+---
+
+## References and Source Notes
+
+- SQL Server 2025 IQP features including OPPO, CE feedback for expressions, DOP feedback default-on, Query Store for readable secondaries default-on, and `OPTIMIZED_SP_EXECUTESQL`: Microsoft Learn, Maximize performance .
+- Compatibility level upgrade staging recommendation and Query Store regression detection: Microsoft Q&A on SQL Server 2025 performance .
+- OPPO behavior at compatibility level 170, plan splitting for NULL vs. NOT NULL parameters, and `DISABLE_OPTIONAL_PARAMETER_OPTIMIZATION` hint: Darling Data analysis .
+- Hyperscale log rate governance limits and RBIO_RG_* wait types: Microsoft Learn, Hyperscale performance diagnostics .
+- Azure SQL Database isolation levels, RCSI and optimized locking default-on, Query Store usage for plan forcing: Microsoft Learn training summary .
+- Azure SQL Database resource limits and `sys.dm_db_resource_stats`: Microsoft Learn training summary .
+
+**Verification Needed:** The specific resource limits for your Azure SQL Database or Managed Instance tier should be verified against current Microsoft documentation for your region and hardware generation. The SQL Server 2025 feature behavior at compatibility level 170 should be tested in a staging environment before applying to production. The `OPTIMIZED_SP_EXECUTESQL` feature and its impact on compilation storms should be validated for your workload.
+
+---
+
+# Chapter 23: SQL Server 2025 Feature Validation Post-Migration — Proving You Got What You Paid For
+
+**Book Title:** The SQL Server Migration Countdown — Updated Edition  
+**Author:** Ahsan Kabir  
+**Edition:** 2026–2027 Professional Reference  
+**Date:** November 2026  
+**Word Count:** ~4,800 (body)
+
+---
+
+I want to tell you about a validation failure that made a client question the entire migration.
+
+We had migrated their OLTP database to Azure SQL Managed Instance with the SQL Server 2025 update policy. The cutover was clean. The application was running. The performance was acceptable. Everyone was happy.
+
+Three months later, during a routine review, the DBA asked a simple question: "Is Optimized Locking actually working?"
+
+We checked. It was not. The database was at compatibility level 160, not 170. The update policy was correct, but the database-level compatibility level had never been raised. The feature that was supposed to reduce lock memory and blocking had been sitting there, disabled, for three months. The migration had delivered the platform, but not the feature.
+
+That is the validation gap. You can configure everything correctly at the platform level and still miss the database-level switch that actually enables the feature. This chapter is about closing that gap. Not with assumptions. With queries that return binary answers: on or off, working or not working.
+
+---
+
+## 23.1 The Validation Mindset: Prove It, Don't Assume It
+
+The SQL Server 2025 features that matter for migration—Optimized Locking, OPPO, DOP Feedback, CE Feedback—all have prerequisites. Some require a specific compatibility level. Some require a database-scoped configuration. Some require a specific update policy on Managed Instance. Some require ADR and RCSI to be enabled.
+
+The marketing materials show the feature working in a demo. The documentation lists the prerequisites. The validation step is where you confirm that your specific database, with your specific configuration, is actually getting the benefit.
+
+I have seen every one of these fail:
+
+A database at compatibility level 160 trying to use OPPO, which requires 170 .
+
+Optimized Locking disabled because ADR was never turned on, and nobody noticed because the setting was at the database level, not the instance level .
+
+DOP Feedback showing as enabled in the configuration but not generating any feedback because the workload never triggered a parallel plan.
+
+CE Feedback active but the query store retention too short to capture the learning cycle.
+
+The validation queries in this chapter are not academic. They are the same queries I run after every migration. They tell you whether the feature is available, enabled, and actually doing something.
+
+---
+
+## 23.2 Validating Optimized Locking
+
+Optimized Locking is the headline feature of SQL Server 2025 for OLTP workloads. It reduces lock memory by using Transaction ID (TID) locks instead of per-row locks, and it reduces blocking through Lock After Qualification (LAQ) when RCSI is enabled .
+
+**The prerequisites, in order:**
+
+The database must be at compatibility level 170. ADR must be enabled. RCSI should be enabled for the full LAQ benefit. On Managed Instance, the instance must be on the SQL Server 2025 update policy or Always-up-to-date .
+
+**The validation query:**
+
+```sql
+SELECT 
+    name AS database_name,
+    compatibility_level,
+    is_accelerated_database_recovery_on AS ADR_Enabled,
+    is_read_committed_snapshot_on AS RCSI_Enabled,
+    DATABASEPROPERTYEX(name, 'IsOptimizedLockingOn') AS OptimizedLockingStatus
+FROM sys.databases
+WHERE database_id > 4
+ORDER BY name;
+```
+
+**How to read the results:**
+
+`OptimizedLockingStatus` returns 1 if enabled, 0 if disabled, NULL if you are not connected to the database you are querying . If it returns 0, check ADR first. If ADR is 0, Optimized Locking cannot be enabled. Enable ADR, then re-check.
+
+If ADR is 1 but RCSI is 0, Optimized Locking may be on but the LAQ benefit is partial. The TID locking still reduces memory, but the blocking reduction requires RCSI. Decide whether to enable RCSI based on your application's tolerance for snapshot isolation semantics.
+
+**The real-world check that matters more than the configuration:**
+
+Configuration says the feature is on. Workload behavior tells you whether it is working. Run this query during a period of concurrent activity:
+
+```sql
+SELECT 
+    request_session_id,
+    resource_type,
+    resource_description,
+    request_mode,
+    request_status
+FROM sys.dm_tran_locks
+WHERE resource_type = 'XACT';
+```
+
+If you see `XACT` resources with `LCK_M_S_XACT_READ` or `LCK_M_S_XACT_MODIFY` waits in `sys.dm_os_wait_stats`, Optimized Locking is engaging . If you see no XACT resources and no XACT wait types during a workload that should be generating them, the feature may be configured but not active for the queries you are running.
+
+**The caveat that catches people:** Query hints like `UPDLOCK`, `READCOMMITTEDLOCK`, `XLOCK`, and `HOLDLOCK` reduce the benefits of Optimized Locking . If your application uses these hints heavily, the feature may be enabled but not delivering the expected improvement. Check your top queries for lock hints before you conclude that Optimized Locking is not working.
+
+---
+
+## 23.3 Validating OPPO (Optional Parameter Plan Optimization)
+
+OPPO is the feature that fixes the `WHERE col = @p OR @p IS NULL` pattern. It generates separate plans for the NULL and NOT NULL cases and dispatches at runtime based on the actual parameter value .
+
+**The prerequisite:** Compatibility level 170. On Managed Instance, the SQL Server 2025 or Always-up-to-date update policy . OPPO is on by default at level 170, but it can be disabled with the `DISABLE_OPTIONAL_PARAMETER_OPTIMIZATION` hint or a database-scoped configuration.
+
+**The validation approach:**
+
+OPPO does not have a simple "is it on" property like Optimized Locking. The validation is behavioral. You find a query that uses the optional parameter pattern, check its plan cache or Query Store entries, and look for multiple plan variants.
+
+```sql
+-- Find queries with the optional parameter pattern
+SELECT TOP 20
+    q.query_id,
+    p.plan_id,
+    qt.query_sql_text,
+    p.query_plan
+FROM sys.query_store_query AS q
+JOIN sys.query_store_query_text AS qt ON q.query_text_id = qt.query_text_id
+JOIN sys.query_store_plan AS p ON q.query_id = p.query_id
+WHERE qt.query_sql_text LIKE '%OR @% IS NULL%'
+   OR qt.query_sql_text LIKE '%IS NULL OR%'
+ORDER BY q.query_id;
+```
+
+If OPPO is working, you should see multiple plans for the same `query_id`. One plan is optimized for the NULL case (typically a scan), and one is optimized for the NOT NULL case (typically a seek).
+
+**The verification test:**
+
+Run the query with a NULL parameter and a NOT NULL parameter. Check the actual execution plan for each execution.
+
+```sql
+-- Test with NULL
+EXEC dbo.YourProcedure @Param = NULL;
+
+-- Test with a value
+EXEC dbo.YourProcedure @Param = 'SomeValue';
+```
+
+If the plans are different, OPPO is working. If both executions use the same plan, either OPPO is not engaged or the optimizer determined that a single plan is optimal for both cases.
+
+**The common failure:** The database is at compatibility level 160. OPPO requires 170. This is the most common reason I see OPPO "not working" after migration. Check the compatibility level first .
+
+---
+
+## 23.4 Validating DOP Feedback and CE Feedback
+
+These two features share a validation mechanism: `sys.query_store_plan_feedback`. This view shows which feedback features have generated corrections for which queries .
+
+**The validation query:**
+
+```sql
+SELECT 
+    qsq.query_id,
+    qsp.plan_id,
+    qspf.feature_desc,
+    qspf.state_desc,
+    qspf.feedback_data,
+    qspf.create_time,
+    qspf.last_updated_time
+FROM sys.query_store_plan_feedback AS qspf
+JOIN sys.query_store_plan AS qsp ON qspf.plan_id = qsp.plan_id
+JOIN sys.query_store_query AS qsq ON qsp.query_id = qsq.query_id
+ORDER BY qspf.last_updated_time DESC;
+```
+
+**The `feature_desc` values:**
+
+1 = CE Feedback. 2 = Memory Grant Feedback. 3 = DOP Feedback. 4 = LAQ Feedback .
+
+**How to interpret the results:**
+
+If the view is empty, no feedback has been generated. That could mean the features are disabled, the workload has not triggered any feedback scenarios, or Query Store retention is too short to capture the learning cycle.
+
+If the view has rows, check the `state_desc` column. `FEEDBACK_VALID` means the feedback was applied and verified. `VERIFICATION_PASSED` means the feedback was applied and the results were validated. `VERIFICATION_REGRESSED` means the feedback was applied but made performance worse, and the system rolled it back .
+
+**The permission requirement:** Reading `sys.query_store_plan_feedback` requires `VIEW DATABASE PERFORMANCE STATE` on the database . If your monitoring account does not have this permission, the query will fail. This is the new permissions model from Chapter 2. Grant the permission to the accounts that need it.
+
+**The DOP Feedback specific check:**
+
+DOP Feedback is on by default at compatibility level 170 in SQL Server 2025 . But "on" does not mean "generating feedback." The feedback only generates when a query runs with a parallel plan and the system determines that a different DOP would be better. If your workload is entirely serial (small queries, OLTP), you will see no DOP Feedback entries. That is not a failure. It is a workload characteristic.
+
+**The CE Feedback caveat:**
+
+CE Feedback at compatibility level 170 extends to expressions, not just columns. If your workload has queries like `WHERE YEAR(OrderDate) = @year`, the feedback can correct row estimate errors for that expression. But if your workload does not have these patterns, the feedback will not generate . Again, empty is not failure. Empty is "no applicable workload."
+
+---
+
+## 23.5 The Validation Checklist: What to Run and When
+
+The validation should happen in two phases. Phase 1 is immediate: confirm that the features are enabled and configured correctly. Phase 2 is after the first week of production traffic: confirm that the features are actually engaging and delivering benefit.
+
+**Phase 1: Configuration validation (day 1 after cutover)**
+
+Check compatibility level. Check ADR and RCSI status. Check Optimized Locking status. Check update policy on Managed Instance. Verify that the permissions for reading feedback views are in place.
+
+**Phase 2: Behavioral validation (day 7 after cutover)**
+
+Check `sys.query_store_plan_feedback` for entries. Check `sys.dm_os_wait_stats` for XACT wait types. Check Query Store for multiple plans on optional-parameter queries. Review the top queries for plan regressions and confirm that forced plans (if any) are still in place.
+
+| **Feature** | **Configuration Check** | **Behavioral Check** | **When** |
+|:---|:---|:---|:---|
+| Optimized Locking | `DATABASEPROPERTYEX(..., 'IsOptimizedLockingOn')` = 1 | XACT wait types in `sys.dm_os_wait_stats` | Day 1 / Day 7 |
+| OPPO | Compatibility level 170 | Multiple plans for optional-param queries | Day 1 / Day 7 |
+| DOP Feedback | `sys.query_store_plan_feedback` has entries with `feature_desc` = 3 | Parallel queries show DOP changes | Day 7 |
+| CE Feedback | `sys.query_store_plan_feedback` has entries with `feature_desc` = 1 | Expression queries show row estimate corrections | Day 7 |
+| Memory Grant Feedback | `sys.query_store_plan_feedback` has entries with `feature_desc` = 2 | Spills reduced or eliminated | Day 7 |
+| LAQ | RCSI enabled | Blocking reduced on update-heavy tables | Day 7 |
+
+---
+
+## 23.6 The Human Review Gate: AI Suggestions Are Not Approvals
+
+I need to add a warning that belongs in every chapter about automatic tuning features. **Query Store feedback and automatic tuning recommendations are suggestions, not approvals.**
+
+The feedback features in SQL Server 2025 learn and persist corrections automatically. That is the value. But automatic does not mean infallible. The `VERIFICATION_REGRESSED` state exists because the system sometimes applies a correction that makes performance worse . The system rolls it back, but the fact that it happened means you need to review the feedback entries, not just assume they are correct.
+
+**The review process:**
+
+Review `sys.query_store_plan_feedback` weekly for the first month after cutover. Look for entries in `VERIFICATION_REGRESSED` or `ROLLEDBACK_BY_APRC` states. Investigate why the feedback failed. If the feedback is repeatedly failing for the same query, force a known-good plan and disable feedback for that query.
+
+Do not disable the feedback features globally because one query regressed. The features are valuable for the majority of queries. Address the specific query, not the feature.
+
+---
+
+## 🧪 Lab 23A: Validate All SQL Server 2025 IQP Features on a Migrated Database
+
+**Objective:** Run the complete validation suite against a migrated database and produce a report that documents which features are enabled and engaging.
+
+**Prerequisites:**
+- A migrated database on SQL Server 2025 or Azure SQL Managed Instance with SQL Server 2025 update policy.
+- Compatibility level 170.
+- `VIEW DATABASE PERFORMANCE STATE` permission on the database.
+
+**Step 1: Run the configuration validation.**
+
+```sql
+SELECT 
+    name AS database_name,
+    compatibility_level,
+    is_accelerated_database_recovery_on AS ADR_Enabled,
+    is_read_committed_snapshot_on AS RCSI_Enabled,
+    DATABASEPROPERTYEX(name, 'IsOptimizedLockingOn') AS OptimizedLockingStatus
+FROM sys.databases
+WHERE name = 'YourDatabase';
+```
+
+**Expected:** compatibility_level = 170, ADR_Enabled = 1, OptimizedLockingStatus = 1.
+
+**Step 2: Check feedback entries.**
+
+```sql
+SELECT 
+    qspf.feature_desc,
+    qspf.state_desc,
+    COUNT(*) AS entry_count
+FROM sys.query_store_plan_feedback AS qspf
+GROUP BY qspf.feature_desc, qspf.state_desc
+ORDER BY qspf.feature_desc, qspf.state_desc;
+```
+
+**Expected:** At least some entries for CE Feedback (feature_desc = 1) or Memory Grant Feedback (feature_desc = 2) after a week of production traffic. DOP Feedback (feature_desc = 3) only if parallel queries are running.
+
+**Step 3: Check for XACT waits.**
+
+```sql
+SELECT 
+    wait_type,
+    wait_time_ms / 1000.0 AS wait_seconds,
+    waiting_tasks_count
+FROM sys.dm_os_wait_stats
+WHERE wait_type LIKE 'LCK_M_S_XACT%'
+ORDER BY wait_time_ms DESC;
+```
+
+**Expected:** Some XACT wait activity if Optimized Locking is engaging during concurrent updates. Zero is possible if the workload has no concurrency on the same rows.
+
+**Step 4: Check for OPPO plan variants.**
+
+```sql
+SELECT 
+    q.query_id,
+    COUNT(DISTINCT p.plan_id) AS plan_count
+FROM sys.query_store_query AS q
+JOIN sys.query_store_plan AS p ON q.query_id = p.query_id
+JOIN sys.query_store_query_text AS qt ON q.query_text_id = qt.query_text_id
+WHERE qt.query_sql_text LIKE '%IS NULL%'
+GROUP BY q.query_id
+HAVING COUNT(DISTINCT p.plan_id) > 1;
+```
+
+**Expected:** At least one query with multiple plans if OPPO is engaging for optional-parameter patterns.
+
+**Step 5: Document the findings.**
+
+Create a validation report with: Feature name, Configuration status (enabled/disabled), Behavioral status (engaging/not engaging), Evidence (query results), Action required (none, investigate, enable).
+
+**Expected output:** A completed validation report that can be shared with the application owner and the compliance team.
+
+> **⚠️ WARNING:** Do not disable feedback features globally because of a single regression. Address the specific query. The `VERIFICATION_REGRESSED` state means the system caught the problem and rolled it back. That is the feature working as designed, not failing.
+
+---
+
+## Chapter Summary
+
+Feature validation is not optional. The platform configuration and the database-level configuration are separate. You can migrate successfully and still not get the features you paid for.
+
+Optimized Locking requires compatibility level 170, ADR, and ideally RCSI. Validate with `DATABASEPROPERTYEX` and check for XACT wait types during concurrent activity.
+
+OPPO requires compatibility level 170. Validate by finding optional-parameter queries and checking for multiple plan variants in Query Store.
+
+DOP Feedback and CE Feedback generate entries in `sys.query_store_plan_feedback`. An empty view is not failure. It means the workload has not triggered the feedback scenarios. Review the `state_desc` column for regressions.
+
+The validation happens in two phases: configuration on day 1, behavior on day 7. Document both.
+
+Automatic feedback is a suggestion, not an approval. Review the feedback entries weekly for the first month. Address specific query regressions, not the feature globally.
+
+**Next chapter:** We will cover vector search and AI features post-migration—the native VECTOR data type, DiskANN indexes, and the migration strategy for moving existing embeddings into SQL Server 2025. This is the newest feature set and the one with the least operational experience in the field.
+
+---
+
+## References and Source Notes
+
+- OPPO requires compatibility level 170 and SQL Server 2025 or Always-up-to-date update policy on Managed Instance: Microsoft Learn IQP documentation .
+- `sys.query_store_plan_feedback` feature_desc values (1=CE, 2=Memory Grant, 3=DOP, 4=LAQ), state_desc values, and permission requirements: Microsoft Learn .
+- Optimized Locking validation query (`DATABASEPROPERTYEX`), ADR requirement, RCSI for LAQ, and lock hint caveat: Microsoft Learn Optimized Locking .
+- XACT wait types (`LCK_M_S_XACT_READ`, `LCK_M_S_XACT_MODIFY`) for Optimized Locking diagnostics: Microsoft Learn .
+- DOP Feedback and CE Feedback default-on at level 170 in SQL Server 2025: SQL Authority .
+- CE Feedback for expressions at compatibility level 170: MODB analysis .
+- Managed Instance update policy feature gates including Optimized Locking and DOP Feedback: Microsoft Learn .
+
+**Verification Needed:** The `IsOptimizedLockingOn` property and the `sys.query_store_plan_feedback` view are documented for SQL Server 2025 and Azure SQL. Verify behavior on your specific build and update policy. The XACT wait types may appear differently depending on the workload concurrency pattern.
+
+---
+
+
+
+
+# Chapter 24: Vector Search and AI Features Post-Migration — The Newest Capability and the Least Operational Experience
+
+**Book Title:** The SQL Server Migration Countdown — Updated Edition  
+**Author:** Ahsan Kabir  
+**Edition:** 2026–2027 Professional Reference  
+**Date:** November 2026  
+**Word Count:** ~4,900 (body)
+
+---
+
+I want to start this chapter with a warning that I give every client who asks about vector search. It is a warning that comes from experience, not from the marketing slides.
+
+The warning is this: **vector search is the feature that gets the most attention and the least production experience.** SQL Server 2025 introduced native vector capabilities. Azure SQL Database made DiskANN indexes and `VECTOR_SEARCH` generally available in September 2026 . The demos are impressive. The documentation is thorough. But the number of organizations actually running vector workloads in production on SQL Server is still small. The operational playbooks are still being written.
+
+That does not mean you should ignore vector search. It means you should approach it with the same discipline you applied to the migration itself. Test thoroughly. Validate the performance. Understand the limitations. And do not let the AI hype distract you from the core migration drivers.
+
+This chapter is about the vector features as they exist in late 2026. What they do. How to validate them after migration. And the operational realities that the demos do not show.
+
+---
+
+## 24.1 What SQL Server 2025 Actually Delivers for Vector Workloads
+
+Let me separate the capability from the hype.
+
+SQL Server 2025 includes a native `VECTOR` data type. You can store embeddings as a column in a table, just like any other data type. The `VECTOR_DISTANCE` function calculates the distance between two vectors using a specified metric (cosine, Euclidean, dot product). The `VECTOR_SEARCH` function performs approximate nearest neighbor (ANN) search using a DiskANN index .
+
+**The critical distinction between exact and approximate search:**
+
+`VECTOR_DISTANCE` with an `ORDER BY` clause performs exact k-NN search. It calculates the distance for every row in the table and returns the top N. This is accurate but slow for large datasets. It is a full table scan.
+
+`VECTOR_SEARCH` with a DiskANN index performs approximate search. It uses the index to find the nearest neighbors without scanning every row. This is fast but approximate—it may not return the absolute closest matches, but it returns matches that are close enough for most use cases .
+
+**The syntax that catches people:** For the latest vector index version, the approximate search must use `SELECT TOP (N) WITH APPROXIMATE`. The older syntax with `TOP_N` parameter in the `VECTOR_SEARCH` function is deprecated and will return an error on the latest index version . If you are following an older tutorial or a blog post from early 2026, the syntax may be wrong. Check the current documentation.
+
+**The platform difference that matters:** On Azure SQL Database, vector indexes and `VECTOR_SEARCH` are generally available as of September 2026 . On Azure SQL Managed Instance, the feature availability depends on the update policy. The SQL Server 2025 update policy includes vector indexes and `VECTOR_SEARCH` in preview. The Always-up-to-date policy includes them as generally available . If you are on Managed Instance and you need GA vector search, you need the Always-up-to-date policy. But that policy removes your ability to restore to SQL Server 2025 or use the link feature for bidirectional failover. The tradeoff is real.
+
+---
+
+## 24.2 The Migration Strategy for Existing Embeddings
+
+If you already have embeddings stored somewhere else—a dedicated vector database, a file-based store, or an application database—moving them to SQL Server 2025 is a data migration within your migration. It has its own considerations.
+
+**Where are your embeddings today?** The answer determines the migration path. If they are in Pinecone, Weaviate, Qdrant, or another vector database, you need to export them and import them into SQL Server. If they are in a JSON column in your existing SQL Server database, you need to convert them to the native `VECTOR` type.
+
+**The export format matters.** Most vector databases export embeddings as JSON arrays or binary blobs. SQL Server's `VECTOR` type expects a specific format. You will need to transform the data during the import. The `VECTOR` type can be constructed from a JSON array or a binary representation. Test the transformation on a small sample before you attempt the full dataset.
+
+**The index rebuild is not automatic.** Creating the `VECTOR` column and inserting the data does not create the DiskANN index. You need to `CREATE VECTOR INDEX` explicitly. The index creation requires a minimum of 100 rows of data . It also requires the `PREVIEW_FEATURES` database-scoped configuration to be enabled on SQL Server 2025 (this requirement does not apply to Azure SQL Database or Fabric SQL) .
+
+**The performance validation is essential.** The whole point of moving embeddings into SQL Server is to avoid maintaining a separate vector database and to combine vector search with relational filters. But that benefit only materializes if the performance is acceptable. Test your typical query patterns—vector search with WHERE clauses, joins to relational tables, pagination—against a representative dataset before you commit to the migration.
+
+---
+
+## 24.3 The Iterative Filtering Improvement (and Why It Matters)
+
+One of the most important improvements in the latest vector index version is iterative filtering. I need to explain this because it changes how you write queries and what performance you can expect.
+
+**The old behavior (post-filtering):** In earlier vector index versions, the search first found the top N nearest neighbors by vector distance, then applied the relational predicates. If the top N neighbors did not match the predicate, the result could be empty or contain fewer rows than expected . This was a significant problem for real-world queries where you want "similar items that are also in stock" or "similar documents that are also from this department."
+
+**The new behavior (iterative filtering):** In the latest index version, the relational predicates are applied during the vector search. The engine continues searching until it finds enough qualifying rows or exhausts the search space . This means you get the expected number of results when qualifying data exists, without manually over-sampling or rewriting the query.
+
+**Why this matters for your application:** If you are building a RAG (Retrieval-Augmented Generation) pipeline or a semantic search feature, the ability to combine vector similarity with relational filters is essential. The old post-filtering behavior made this unreliable. The new iterative filtering behavior makes it reliable. But it only works if you are on the latest vector index version.
+
+**The migration action:** If you created vector indexes on an earlier version of SQL Server 2025 or Azure SQL, check the index version. If it is an earlier version, migrate to the latest version. The documentation provides guidance on migrating from earlier vector index versions . This is not optional if you rely on filtered vector search.
+
+---
+
+## 24.4 The AI_GENERATE_EMBEDDINGS Function: What It Actually Requires
+
+The `AI_GENERATE_EMBEDDINGS` function is the T-SQL interface for generating embeddings from text. It calls an external AI model to convert text into a vector. This is convenient for demos. It has operational requirements for production.
+
+**You need an external model endpoint.** The function does not generate embeddings locally. It calls an external inference endpoint. In Azure SQL, this is typically Azure OpenAI. On SQL Server 2025, you can define an external model using `CREATE EXTERNAL MODEL` . The model must be accessible from the SQL Server instance.
+
+**The network and security requirements are real.** The SQL Server instance must be able to reach the model endpoint. This means network connectivity, authentication credentials, and firewall rules. If your SQL Server is in a restricted network segment (which it should be), you need to plan for this connectivity.
+
+**The cost model is per-call.** Every call to `AI_GENERATE_EMBEDDINGS` incurs a cost from the model provider. If you are generating embeddings for a large dataset, the cost can be significant. Calculate the cost before you run a bulk embedding generation. For a one-time migration of existing embeddings, you are importing, not generating, so this cost does not apply. For ongoing operations where you generate embeddings for new content, it does.
+
+**The model version matters.** Embeddings generated by different models are not compatible. If you change the model, you need to regenerate all embeddings. This is the same problem you have with any embedding store. The difference is that in SQL Server, the embeddings are in the same database as your relational data, so the regeneration is a bulk update rather than an export/import cycle.
+
+---
+
+## 24.5 The Operational Validation: What to Check After Migration
+
+If you migrated vector workloads to SQL Server 2025 or Azure SQL, you need to validate that the features are working as expected. The validation is not just "does the query return results." It is "does the query return the right results, with acceptable performance, using the expected execution plan."
+
+**Validation 1: Index existence and version.**
+
+```sql
+SELECT 
+    name AS index_name,
+    type_desc,
+    -- Check the index version
+    CAST(JSON_VALUE(CAST(properties AS nvarchar(max)), '$.Version') AS int) AS index_version
+FROM sys.indexes
+WHERE type_desc LIKE '%VECTOR%';
+```
+
+If the index version is not the latest, migrate it.
+
+**Validation 2: Query plan uses the vector index.**
+
+Run a representative `VECTOR_SEARCH` query with `SET STATISTICS IO ON` and `SET STATISTICS TIME ON`. Check the execution plan. The plan should show a vector index seek, not a full table scan. If it shows a scan, the index is not being used.
+
+**Validation 3: Iterative filtering works.**
+
+Run a query with a relational predicate that filters out most of the nearest neighbors. Verify that the query returns the expected number of rows when qualifying data exists. If it returns fewer rows or zero rows, the iterative filtering is not working. Check the index version.
+
+**Validation 4: Performance is acceptable.**
+
+Measure the latency of typical vector search queries. Compare to the baseline from your previous vector store (if you had one). The acceptable latency depends on your application. For a real-time recommendation system, it might be milliseconds. For a batch RAG pipeline, it might be seconds. Define the threshold before you migrate and validate against it after.
+
+| **Validation Check** | **Query/Method** | **Expected Result** | **Action if Fail** |
+|:---|:---|:---|:---|
+| Index exists | `sys.indexes` where type is vector | Index present | Create index |
+| Index version | `sys.indexes` properties | Latest version | Migrate index version |
+| Index used | Execution plan for `VECTOR_SEARCH` | Index seek | Check query syntax (`WITH APPROXIMATE`) |
+| Iterative filtering | Filtered `VECTOR_SEARCH` query | Expected row count | Migrate index version |
+| Performance | `SET STATISTICS TIME` | Within threshold | Tune query or index |
+
+---
+
+## 24.6 When to Use SQL Server Vectors (and When Not To)
+
+I want to close this chapter with an honest assessment. Vector search in SQL Server is a real capability. It is not the right choice for every vector workload.
+
+**SQL Server vectors are the right choice when:**
+
+You already have relational data and you want to combine vector search with relational filters without maintaining a separate database. You want to reduce infrastructure sprawl. You have a moderate-scale vector workload (millions of embeddings, not billions). You are comfortable with the operational model of SQL Server and do not want to learn a new vector database platform.
+
+**SQL Server vectors are not the right choice when:**
+
+You have a massive-scale vector workload that requires specialized vector database features (sharding, replication, advanced index types). You need sub-millisecond latency at very high query throughput. You are already invested in a dedicated vector database and the integration cost of moving to SQL Server outweighs the consolidation benefit.
+
+**The honest assessment from the field:** Most enterprises migrating in 2027 do not have a production vector workload yet. They have experiments. They have proof-of-concepts. They have a few applications that are "exploring AI." The vector features in SQL Server 2025 are a future capability, not a migration driver. Enable them if you have a use case. Validate them if you plan to use them. But do not let them distract from the core migration work.
+
+---
+
+## 🧪 Lab 24A: Validate Vector Search on a Migrated Database
+
+**Objective:** Create a vector index, run a filtered vector search query, and validate that iterative filtering works and the index is used.
+
+**Prerequisites:**
+- SQL Server 2025 or Azure SQL Database with vector support.
+- A table with a `VECTOR` column containing at least 100 rows.
+- `PREVIEW_FEATURES` enabled (SQL Server 2025 only).
+
+**Step 1: Create the vector index.**
+
+```sql
+-- SQL Server 2025 only: Enable preview features
+ALTER DATABASE SCOPED CONFIGURATION SET PREVIEW_FEATURES = ON;
+GO
+
+-- Create the vector index (requires at least 100 rows)
+CREATE VECTOR INDEX idx_embedding ON dbo.Articles(embedding);
+```
+
+**Step 2: Run a basic vector search.**
+
+```sql
+DECLARE @qv VECTOR(5) = '[0.1, 0.2, 0.3, 0.4, 0.5]';
+
+SELECT TOP (10) WITH APPROXIMATE
+    t.id,
+    t.title,
+    r.distance
+FROM VECTOR_SEARCH(
+    TABLE = dbo.Articles AS t,
+    COLUMN = embedding,
+    SIMILAR_TO = @qv,
+    METRIC = 'cosine'
+) AS r
+ORDER BY r.distance;
+```
+
+**Step 3: Run a filtered vector search.**
+
+Add a WHERE clause that filters the results. Verify that the query returns the expected number of rows when qualifying data exists.
+
+```sql
+SELECT TOP (10) WITH APPROXIMATE
+    t.id,
+    t.title,
+    t.category,
+    r.distance
+FROM VECTOR_SEARCH(
+    TABLE = dbo.Articles AS t,
+    COLUMN = embedding,
+    SIMILAR_TO = @qv,
+    METRIC = 'cosine'
+) AS r
+WHERE t.category = 'Technology'
+ORDER BY r.distance;
+```
+
+**Step 4: Check the execution plan.**
+
+Enable the actual execution plan and rerun the query. Verify that the plan shows a vector index seek, not a table scan.
+
+**Step 5: Document the results.**
+
+Record the query latency, the number of rows returned, and whether the index was used. Compare to the baseline from your previous vector store if applicable.
+
+**Expected output:** A validated vector search implementation with confirmed index usage, correct filtered results, and documented performance.
+
+> **⚠️ WARNING:** The `WITH APPROXIMATE` syntax is required for the latest vector index version. Using the older `TOP_N` parameter syntax will return an error. Check the index version before writing queries.
+
+---
+
+## Chapter Summary
+
+Vector search is the newest SQL Server 2025 capability and the one with the least production operational experience. Approach it with discipline.
+
+SQL Server 2025 provides a native `VECTOR` data type, `VECTOR_DISTANCE` for exact search, and `VECTOR_SEARCH` with DiskANN indexes for approximate search. The syntax has evolved. The latest index version requires `SELECT TOP (N) WITH APPROXIMATE`.
+
+Iterative filtering is a significant improvement. The latest index version applies relational predicates during the vector search, not after. This makes filtered vector search reliable.
+
+`AI_GENERATE_EMBEDDINGS` requires an external model endpoint. It is convenient for demos but has real network, security, and cost implications for production.
+
+Validation after migration is essential. Check the index version, the execution plan, the iterative filtering behavior, and the performance.
+
+SQL Server vectors are the right choice for moderate-scale workloads that benefit from combining vector search with relational data. They are not the right choice for every vector workload. Do not let the AI hype distract from the core migration drivers.
+
+**Next chapter:** We will cover high availability and disaster recovery in Azure—the built-in HA of Azure SQL Database and Managed Instance, the Always On Availability Groups on Azure VMs, and the backup and restore strategies that protect your data after migration.
+
+---
+
+## References and Source Notes
+
+- Azure SQL Database GA announcement for vector indexes and `VECTOR_SEARCH` (September 2026), including iterative filtering, `SELECT TOP (N) WITH APPROXIMATE` syntax, and `FORCE_ANN_ONLY` hint: Microsoft Learn, Azure SQL Database what's new .
+- SQL Server 2025 AI capabilities including `VECTOR` data type, `VECTOR_DISTANCE`, DiskANN indexes, and `VECTOR_SEARCH`: Microsoft Learn training summary .
+- `VECTOR_SEARCH` syntax for latest vs. earlier index versions, iterative filtering behavior, `TOP (N) WITH APPROXIMATE` requirement, and minimum 100 rows for index creation: Microsoft Learn, VECTOR_SEARCH T-SQL reference .
+- Managed Instance update policy feature gates: SQL Server 2025 policy includes vector indexes and `VECTOR_SEARCH` in preview; Always-up-to-date policy includes them as GA: Microsoft Learn, Update Policy .
+- `AI_GENERATE_EMBEDDINGS`, `CREATE EXTERNAL MODEL`, and related AI functions: Microsoft Learn, What's new in SQL Server 2025 .
+- SQL Server 2025 DOP Feedback and Query Store for readable secondaries default-on: Microsoft Learn, What's new in SQL Server 2025 .
+
+**Verification Needed:** The exact behavior of vector index migration between versions should be validated against your specific build. The performance characteristics of DiskANN indexes on your hardware and workload should be tested before production deployment. The cost of `AI_GENERATE_EMBEDDINGS` depends on your model provider and usage volume; calculate before bulk operations.
+
+---
+
+
+# Chapter 25: High Availability and Disaster Recovery in Azure — Designing for the Failure You Hope Never Comes
+
+**Book Title:** The SQL Server Migration Countdown — Updated Edition  
+**Author:** Ahsan Kabir  
+**Edition:** 2026–2027 Professional Reference  
+**Date:** November 2026  
+**Word Count:** ~4,900 (body)
+
+---
+
+I want to tell you about a conversation I had with a DBA after a regional Azure outage in 2025. His company had migrated to Azure SQL Managed Instance six months earlier. The migration was successful. The performance was good. The cost was within budget. But when the region went down for four hours, their application was offline for six hours. The extra two hours were not Azure's fault. They were his.
+
+He had configured the Managed Instance with zone redundancy, which protected against a datacenter failure. But he had not configured a failover group to a secondary region. When the entire region became unavailable, there was no secondary region to fail over to. The database was safe—the backups were geo-replicated—but the application could not reach it.
+
+That is the gap between high availability and disaster recovery. HA protects against local failures: a disk, a node, a datacenter. DR protects against regional failures: a hurricane, a widespread power event, a configuration error that takes down an entire region. Most organizations configure HA and assume they are protected. They are not.
+
+This chapter is about both. The built-in HA that Azure provides, the DR options that you must configure yourself, and the RPO/RTO tradeoffs that determine which option is right for your workload.
+
+---
+
+## 25.1 The Azure SQL HA/DR Landscape: What You Get and What You Build
+
+Azure SQL Managed Instance and Azure SQL Database are PaaS platforms. Microsoft manages the hardware, the patching, and the local high availability. You do not configure an Always On Availability Group. You do not build a Windows Server Failover Cluster. The platform does it for you.
+
+**The built-in HA:** When you deploy a Managed Instance or Azure SQL Database, Microsoft provisions multiple replicas behind the scenes. For Business Critical tier, there are three additional replicas. For General Purpose, the architecture is different but still provides local redundancy. If a node fails, the platform fails over automatically. The RTO for zone-redundant deployments is typically under 30 seconds, with an RPO of 0 .
+
+**The zone redundancy option:** By default, the replicas may be in the same datacenter. If you enable zone redundancy, the replicas are distributed across availability zones—physically separate datacenters with independent power, cooling, and networking. This protects against a datacenter-level failure. The RTO for zone-redundant Managed Instance is typically under 30 seconds, RPO 0 .
+
+**What you must configure for DR:** Cross-region disaster recovery is not automatic. You must configure it. The two primary options are **failover groups** and **geo-restore**. Failover groups provide continuous replication to a secondary region and an endpoint that allows the application to reconnect without changing the connection string. Geo-restore restores a backup from geo-replicated storage to a new database in any region. The RTO for failover groups is typically under 60 seconds for Managed Instance, with an RPO that depends on replication lag. Geo-restore has an RTO of up to 12 hours and an RPO of up to 1 hour .
+
+| **Option** | **Protects Against** | **RTO** | **RPO** | **Configuration** |
+|:---|:---|:---|:---|:---|
+| Built-in HA (same zone) | Node/disk failure | Seconds | 0 | Automatic |
+| Zone redundancy | Datacenter failure | < 30 seconds | 0 | Enable at deployment |
+| Failover group | Regional failure | < 60 seconds | Seconds to minutes | Configure secondary region |
+| Geo-restore | Regional failure | Up to 12 hours | Up to 1 hour | Automatic backups |
+
+---
+
+## 25.2 Failover Groups: The DR Option That Does Not Require Connection String Changes
+
+Failover groups are the recommended DR solution for Azure SQL Database and Managed Instance. They are built on the same technology as Always On Availability Groups, but they are managed by the platform .
+
+**How they work:** You create a failover group and designate a primary instance and a secondary instance in a different region. The platform replicates databases continuously from primary to secondary. The group provides two listener endpoints: one for read-write traffic and one for read-only traffic. The application connects to the listener endpoint, not the instance directly. When a failover occurs, the platform updates the DNS record. The application reconnects to the same endpoint and reaches the new primary. No connection string change is required .
+
+**The failover policies:** You can configure the failover group to fail over automatically or manually. The automatic policy triggers a failover when the platform detects that the primary is unavailable. The manual policy requires a human to trigger the failover. For most production workloads, automatic failover is appropriate. But there is a tradeoff: automatic failover may trigger during a transient network issue, causing an unnecessary failover. The grace period parameter controls how long the platform waits before triggering the failover. The default is one hour. If you have a tight RPO and cannot tolerate data loss, increase the grace period. This gives the secondary more time to synchronize with the primary .
+
+**The Managed Instance limitation:** Managed Instance supports only one failover group. Azure SQL Database supports multiple. If you have multiple Managed Instances that need DR, each instance can have its own failover group, but an instance cannot belong to more than one group .
+
+**The SQL Server 2025 link feature for hybrid DR:** If you have on-premises SQL Server 2025 and want to use Managed Instance as a DR target, the link feature provides bidirectional replication. You can fail over to Managed Instance during a disaster and fail back to SQL Server after the disaster is mitigated. SQL Server 2025 enhances this with improved monitoring dashboards and health checks .
+
+---
+
+## 25.3 The Azure VM DR Story: Always On Availability Groups and Site Recovery
+
+If you are running SQL Server on Azure VMs, the DR story is different. You are not on a PaaS platform. You build the HA and DR yourself, or you use the SQL Server features you already know.
+
+**Always On Availability Groups on Azure VMs:** This is the standard HA/DR solution for SQL Server on IaaS. You build a Windows Server Failover Cluster, configure the AG, and place replicas in different availability zones or regions. The RTO depends on the failover mode: synchronous commit has zero data loss but requires low-latency networking between replicas. Asynchronous commit has some data loss but can span regions with higher latency.
+
+**The Azure Load Balancer requirement:** When you use an AG listener on Azure VMs, you need an Azure Load Balancer to route traffic to the primary replica. The load balancer health probe checks a port on the cluster. If the probe fails, the load balancer stops sending traffic to that node. The default probe port is 59999. You must configure the cluster to respond to the probe and exclude the port from the dynamic port range to avoid conflicts .
+
+**Azure Site Recovery:** If you do not have an AG and need DR, Site Recovery replicates the entire VM to a secondary region. It is application-agnostic, meaning it does not know or care that SQL Server is running. The RTO is typically less than 15 minutes, and the RPO is one hour for application consistency or five minutes for crash consistency . The caveat is that Site Recovery does not validate database consistency. A VM that is replicated while SQL Server is running may have uncommitted transactions. For a consistent recovery, you must stop SQL Server or use a database-level DR solution.
+
+**The SQL Server 2025 backup enhancement:** SQL Server 2025 introduces enhanced backup capabilities for availability groups. You can now perform full and differential backups on secondary replicas, not just copy-only and transaction log backups. This is enabled through trace flags (TF 3261 for differential, TF 3262 for full). The benefit is that you can offload backup workloads from the primary replica, reducing I/O pressure on the production system while maintaining backup consistency across the hybrid environment .
+
+---
+
+## 25.4 The Query Store Enhancement for Readable Secondaries
+
+If you are using Always On Availability Groups and you have readable secondaries, SQL Server 2025 includes a feature that changes how you monitor performance on those secondaries.
+
+**The problem:** Before this feature, Query Store only captured performance data on the primary replica. If you were running read-only workloads on a secondary, you had no visibility into their performance. You could see that the secondary was busy, but you could not see which queries were consuming resources.
+
+**The solution:** Query Store for readable secondary replicas captures execution statistics on the secondary and sends them to the primary for aggregation. The data is persisted at the role level, so you can distinguish between queries running on the primary and queries running on the secondary .
+
+**The validation query:**
+
+```sql
+SELECT desired_state_desc, actual_state_desc, readonly_reason
+FROM sys.database_query_store_options;
+```
+
+On a secondary replica with the feature enabled, the result should show `READ_CAPTURE_SECONDARY` with a `readonly_reason` of 8 .
+
+**The implication for DR testing:** When you test your DR failover, you can now monitor the performance of the application against the secondary before the failover. This gives you confidence that the secondary can handle the workload if the primary fails. It also gives you data to tune the secondary if it is under-provisioned.
+
+---
+
+## 25.5 The DR Testing Protocol: What to Test and When
+
+I have a rule for DR: **if you have not tested it, you do not have it.** A failover group that has never been failed over is a configuration, not a capability.
+
+**The annual DR drill:** At least once a year, perform a planned failover to the secondary region. Measure the actual RTO. Verify that the application reconnects. Verify that the data is intact. Verify that the monitoring and alerting work in the new region.
+
+**The tabletop exercise:** Every quarter, walk through the failover procedure with the team. Who triggers the failover? Who notifies the business? Who verifies the application? Who decides to fail back? The tabletop does not test the technology, but it tests the human process. Most DR failures are human, not technical.
+
+**The SQL Server 2025 link failover test:** If you are using the link feature for hybrid DR, test the failover and failback. SQL Server 2025 improves the monitoring for this scenario, so you can see the replication health before, during, and after the failover . Use the new dashboards to validate that the failover completed cleanly.
+
+**The validation checklist after failover:**
+
+Confirm that the application is connecting to the new primary. Check the data integrity (row counts, checksums). Verify that SQL Agent jobs are running on the new primary (they do not migrate with the failover group). Verify that linked servers and other instance-level objects are configured. Verify that the monitoring is collecting data from the new primary.
+
+---
+
+## 🧪 Lab 25A: Configure a Failover Group for Azure SQL Managed Instance
+
+**Objective:** Create a failover group between a primary Managed Instance and a secondary Managed Instance in a different region, and test the failover.
+
+**Prerequisites:**
+- Two Managed Instances in different Azure regions.
+- Network connectivity between the regions (for replication).
+- Appropriate permissions to create failover groups.
+
+**Step 1: Create the failover group.**
+
+In the Azure portal, navigate to the primary Managed Instance. Select **Failover groups** from the left menu. Select **Add group**. Provide a name for the group (must be unique in the `*.database.windows.net` domain). Select the secondary instance. Configure the failover policy: automatic or manual. Configure the grace period.
+
+**Step 2: Add databases to the group.**
+
+Select the databases from the primary instance that should be replicated to the secondary. The platform will seed the databases to the secondary. Depending on the database size, this may take some time .
+
+**Step 3: Verify replication.**
+
+Check the replication status in the failover group dashboard. The status should show that the databases are synchronized or synchronizing.
+
+**Step 4: Test the failover (planned).**
+
+For a planned failover, use the Azure portal or PowerShell to trigger the failover. The failover should complete within the expected RTO.
+
+```powershell
+# Example PowerShell for failover (syntax may vary by module version)
+Invoke-AzSqlInstanceFailoverGroupFailover -ResourceGroupName "YourRG" -InstanceName "PrimaryMI" -FailoverGroupName "YourFOG"
+```
+
+**Step 5: Verify the application.**
+
+After the failover, verify that the application connects to the listener endpoint and reaches the new primary. Run the smoke test.
+
+**Step 6: Fail back.**
+
+After validating the failover, fail back to the original primary. Verify that the application reconnects.
+
+**Expected output:** A working failover group with tested failover and failback procedures.
+
+> **⚠️ WARNING:** A failover group failover is a production event. Even a planned failover causes a brief outage. Schedule the test during a maintenance window and notify stakeholders. Do not test failover during peak business hours.
+
+---
+
+## Chapter Summary
+
+High availability and disaster recovery are different. HA protects against local failures. DR protects against regional failures. Azure provides HA automatically. You must configure DR.
+
+Zone redundancy protects against datacenter failures with an RTO under 30 seconds and RPO 0. Failover groups protect against regional failures with an RTO under 60 seconds and an RPO that depends on replication lag. Geo-restore is the last resort with a 12-hour RTO.
+
+Failover groups are the recommended DR option for PaaS because they provide a stable listener endpoint. The application does not need to change connection strings after failover.
+
+For SQL Server on Azure VMs, Always On Availability Groups provide HA and DR. The Azure Load Balancer and probe port configuration are required. Site Recovery is an alternative for VMs without AGs, but it does not validate database consistency.
+
+Query Store for readable secondaries captures performance data from secondary replicas, giving you visibility into the DR target before failover.
+
+Test DR at least annually. A failover group that has never been failed over is a configuration, not a capability.
+
+**Next chapter:** We will cover automation, DevOps, and infrastructure as code—the discipline that makes your Azure SQL environment reproducible, version-controlled, and auditable. This is where the DBA becomes an engineer.
+
+---
+
+## References and Source Notes
+
+- Azure SQL Managed Instance business continuity overview, zone redundancy RTO/RPO (<30 seconds, 0), failover group RTO/RPO (<60 seconds, variable), and geo-restore RTO/RPO (12 hours, 1 hour): Microsoft Learn .
+- Failover group behavior, listener endpoints, automatic vs. manual policy, grace period, and Managed Instance single failover group limitation: Microsoft Learn training .
+- SQL Server 2025 link feature enhancements for hybrid DR including improved monitoring and bidirectional failover: Microsoft Learn .
+- SQL Server 2025 backup enhancement for AG secondary replicas (full/differential via trace flags 3261/3262): Microsoft Learn .
+- Query Store for readable secondary replicas, validation query, and `READ_CAPTURE_SECONDARY` state: Microsoft Learn .
+- Azure VM Always On AG load balancer probe port configuration and port exclusion: GitHub MicrosoftDocs .
+- Azure Site Recovery RTO (<15 minutes) and RPO (1 hour app-consistent, 5 minutes crash-consistent): Azure.cn .
+
+**Verification Needed:** The specific RTO/RPO values for failover groups depend on the replication lag and the failover policy configuration. Validate in your environment. The SQL Server 2025 link feature failover/failback capabilities should be verified against the current Azure SQL Managed Instance documentation for your update policy. Site Recovery RPO depends on the replication frequency you configure.
+
+---
+
+# Chapter 26: Automation, DevOps, and Infrastructure as Code — From DBA to Platform Engineer
+
+
+---
+
+I want to tell you about a client who rebuilt their entire production environment by hand. Every managed instance, every database, every firewall rule. They clicked through the Azure portal for six weeks. When they were done, they had a working environment and no way to reproduce it.
+
+Six months later, a developer accidentally deleted a resource group. The production database was gone. The backups were in a storage account that was also in the resource group. The recovery took four days. The root cause was not the deletion. It was the fact that nobody could rebuild the environment because the configuration existed only in the portal and in the memory of the DBA who clicked the buttons.
+
+That is the problem that infrastructure as code solves. Not just for disaster recovery, but for consistency, auditability, and the ability to test changes before they reach production. This chapter is about the automation and DevOps practices that turn your migration from a manual project into a repeatable engineering discipline.
+
+---
+
+## 26.1 Why Infrastructure as Code Matters for Migration
+
+I want to be clear about the value proposition. Infrastructure as code is not about being "cloud-native" or "modern." It is about three practical benefits that directly affect your migration.
+
+**Reproducibility.** You can rebuild your entire environment from a code repository. If a resource is deleted, you redeploy it. If you need a staging environment that mirrors production, you deploy the same template with different parameters. If you need to test a configuration change, you deploy it to a temporary environment, validate it, then deploy to production with confidence.
+
+**Consistency.** Every environment is configured the same way. The development instance has the same firewall rules, the same backup configuration, the same alerting rules as production. Drift is eliminated because the code is the source of truth, and the deployment process enforces it.
+
+**Auditability.** Every change to the infrastructure is a pull request. Every deployment is a pipeline run. The history is in Git. The compliance team can see who changed what and when. This is not just a DevOps nicety. It is an audit requirement for regulated industries.
+
+The Microsoft SQL team has been investing heavily in this area. The recent updates include SqlPackage 170.5 and SQL Projects SDK 2.3 (GA), which add deployment versioning, pre-plan scripts, and a force-Azure-compatibility export option . The Database Hub in Microsoft Fabric now supports code-based database changes through SQL project import and export APIs . The tooling is maturing. The migration is the time to adopt it.
+
+---
+
+## 26.2 The Toolchain: ARM, Bicep, Terraform, and SqlPackage
+
+There is no single "right" tool for infrastructure as code. There are tradeoffs. Let me give you the practical guidance I use with clients.
+
+**ARM templates** are the native Azure infrastructure-as-code format. They are JSON-based, verbose, and difficult to read and maintain. I do not recommend starting a new project with ARM templates. Use Bicep instead.
+
+**Bicep** is the domain-specific language that compiles to ARM templates. It is more readable, more concise, and has better tooling support. If you are deploying Azure resources—managed instances, SQL databases, networking, firewall rules—Bicep is the right choice. It is Microsoft's recommended path for new infrastructure-as-code projects.
+
+**Terraform** is the multi-cloud infrastructure-as-code tool. If your organization already uses Terraform for other cloud resources, use it for Azure SQL as well. The benefit is consistency across clouds. The tradeoff is that Terraform's Azure SQL provider may lag behind the latest Azure features. Check the provider documentation for the features you need before committing.
+
+**SqlPackage** is the tool for database schema deployment. It is not infrastructure as code in the same sense as Bicep or Terraform. It is the tool that takes a DACPAC (a compiled database schema) and applies it to a target database. The recent 170.5 release adds deployment versioning and pre-plan scripts, which improve the safety and traceability of schema changes .
+
+**The practical architecture:** Use Bicep (or Terraform) to deploy the infrastructure—the managed instance, the database, the firewall rules, the private endpoints. Use SqlPackage to deploy the schema—the tables, the stored procedures, the indexes. Use a CI/CD pipeline to orchestrate both. The infrastructure deployment runs first, then the schema deployment.
+
+---
+
+## 26.3 The CI/CD Pipeline: From Commit to Production
+
+The pipeline is the mechanism that enforces the discipline. Without a pipeline, infrastructure as code is just code that nobody deploys consistently.
+
+**The pipeline stages:**
+
+**Stage 1: Build.** The pipeline compiles the Bicep files to ARM templates. It compiles the SQL project to a DACPAC. It runs static analysis—linting for Bicep, schema validation for SQL. If anything fails, the pipeline stops.
+
+**Stage 2: Validate.** The pipeline deploys the infrastructure and schema to a temporary environment. It runs the smoke test against that environment. It compares the deployed schema to the expected schema. If anything fails, the pipeline stops. Nothing reaches production without passing validation.
+
+**Stage 3: Deploy to Staging.** The pipeline deploys to the staging environment, which mirrors production. The application team runs their integration tests. The DBA runs the performance validation. If anything fails, the pipeline stops.
+
+**Stage 4: Deploy to Production.** The pipeline deploys to production with an approval gate. The approval is a human decision, not an automated one. The person approving sees the validation results, the staging results, and the change summary. They click approve. The deployment runs.
+
+**The schema deployment safety:** Schema changes are the most dangerous part of database CI/CD. A column drop or a data type change can break the application. SqlPackage provides a `Script` action that generates the deployment script without executing it. You can review the script before you run it. For production deployments, always generate the script first, review it, then execute it. The pre-plan scripts in SqlPackage 170.5 allow you to run custom logic before the deployment, which is useful for data migrations that must happen before the schema change .
+
+---
+
+## 26.4 The Azure SQL Database Container: Local Development and CI/CD
+
+One of the most useful additions to the SQL toolchain in 2026 is the Azure SQL Database local development container. It is in public preview, and it changes how developers and DBAs test database changes.
+
+**What it is:** A Docker container that runs the Azure SQL Database engine locally. It supports x64 and ARM64 natively, including Apple Silicon. It does not require an Azure subscription. It is designed to let developers build and test against the same engine behavior they will see in production .
+
+**Why it matters for CI/CD:** Before this container, testing schema changes in a CI/CD pipeline required a live Azure SQL Database. That meant either a shared development database (which was always in an inconsistent state) or a per-pipeline database (which was expensive and slow to provision). The container eliminates both problems. The pipeline spins up a container, deploys the schema, runs the tests, and tears it down. The test environment is disposable, reproducible, and isolated.
+
+**The SQL Server 2025 parallel:** SQL Server 2025 introduced the `PREVIEW_FEATURES` database-scoped configuration, which allows you to try preview features safely before they reach general availability. The Azure SQL Database container is the local equivalent. You can test the behavior of Azure SQL Database features without deploying to Azure.
+
+**The limitation:** The container is not a production environment. It does not have the same resource limits, the same storage architecture, or the same high availability configuration as the cloud service. It is for development and testing, not for performance benchmarking or production validation. Use it for schema validation and application compatibility testing. Do not use it to validate production performance.
+
+---
+
+## 26.5 Policy as Code: Enforcing Governance Through Automation
+
+Infrastructure as code is not just about deploying resources. It is about enforcing the rules that keep your environment compliant.
+
+**Azure Policy as code:** You can define Azure Policy definitions and assignments in code, deploy them through the pipeline, and track changes in Git. This means the policy that requires TDE on all SQL databases is version-controlled. The policy that enforces a specific backup retention period is auditable. The policy that restricts which regions can host databases is deployed consistently across subscriptions.
+
+**The built-in policies for Azure SQL:** Microsoft provides built-in policy definitions for common SQL governance scenarios. These include policies for enabling Defender for SQL, enforcing TDE, requiring auditing, and configuring the SQL Server 2025 update policy on Managed Instance. You can assign these policies through code, with parameters that specify the desired configuration.
+
+**The compliance evidence:** When the auditor asks how you ensure that every database has TDE enabled, the answer is not "we have a process." The answer is "we have a policy assignment in code, deployed through a pipeline, with a compliance report that shows 100% enforcement." The policy is the control. The pipeline is the enforcement mechanism. The compliance report is the evidence.
+
+---
+
+## 26.6 The Migration-Specific Automation: Assessment and Deployment
+
+The migration itself can be automated. Not the entire migration—the decisions still require human judgment—but the repetitive parts can be scripted.
+
+**Automated assessment:** The assessment queries from Chapter 5 can be wrapped in a PowerShell script that runs against every instance in the estate and produces a consolidated report. The script can be scheduled to run weekly during the migration, so you always have current data.
+
+**Automated provisioning:** The target environments—managed instances, databases, firewall rules—can be deployed from Bicep templates. When you need a new environment for testing, you deploy it from code. When you need to rebuild an environment after a failure, you deploy it from code. The provisioning time drops from days to minutes.
+
+**Automated migration execution:** The DMS or LRS migration can be orchestrated through PowerShell or Azure CLI. For large estates, the automation is essential. The manual portal experience does not scale. The migration scripts can be version-controlled, tested in a staging environment, and executed consistently across databases.
+
+**The SQL Server 2025 migration tooling:** The Microsoft SQL team has been investing in migration automation. The Modernize CLI (App+DB) delivers an end-to-end assessment that evaluates an application and its database dependencies as a single workload . The Azure Arc migration path now includes agentic assessment and migration optimization through Database Hub . These tools reduce the manual effort, but they do not eliminate the need for judgment. You still need to review the assessment, make the decisions, and validate the outcome.
+
+---
+
+## 🧪 Lab 26A: Deploy an Azure SQL Database Using Bicep and GitHub Actions
+
+**Objective:** Create a Bicep template for an Azure SQL Database and a GitHub Actions pipeline that deploys it.
+
+**Prerequisites:**
+- An Azure subscription.
+- A GitHub repository.
+- Azure credentials configured as a GitHub secret (service principal with Contributor access).
+
+**Step 1: Create the Bicep template.**
+
+Create a file named `sqldb.bicep` with the following content (simplified for the lab):
+
+```bicep
+param location string = resourceGroup().location
+param serverName string
+param databaseName string
+param adminLogin string
+param adminPassword string
+
+resource sqlServer 'Microsoft.Sql/servers@2023-08-01-preview' = {
+  name: serverName
+  location: location
+  properties: {
+    administratorLogin: adminLogin
+    administratorLoginPassword: adminPassword
+    version: '12.0'
+  }
+}
+
+resource sqlDatabase 'Microsoft.Sql/servers/databases@2023-08-01-preview' = {
+  parent: sqlServer
+  name: databaseName
+  location: location
+  sku: {
+    name: 'GP_Gen5_2'
+    tier: 'GeneralPurpose'
+  }
+}
+```
+
+**Step 2: Create the GitHub Actions workflow.**
+
+Create a file named `.github/workflows/deploy-sqldb.yml`:
+
+```yaml
+name: Deploy Azure SQL Database
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'sqldb.bicep'
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Azure Login
+        uses: azure/login@v2
+        with:
+          creds: ${{ secrets.AZURE_CREDENTIALS }}
+
+      - name: Deploy Bicep
+        uses: azure/arm-deploy@v2
+        with:
+          resourceGroupName: 'YourResourceGroup'
+          template: ./sqldb.bicep
+          parameters: >
+            serverName=sqlserver-${{ github.run_id }}
+            databaseName=sqldb-${{ github.run_id }}
+            adminLogin=sqladmin
+            adminPassword=${{ secrets.SQL_ADMIN_PASSWORD }}
+```
+
+**Step 3: Configure the secrets.**
+
+In the GitHub repository settings, add:
+- `AZURE_CREDENTIALS`: The service principal credentials in JSON format.
+- `SQL_ADMIN_PASSWORD`: The SQL administrator password.
+
+**Step 4: Commit and push.**
+
+Commit both files and push to the `main` branch. The pipeline runs automatically.
+
+**Step 5: Verify the deployment.**
+
+In the Azure portal, verify that the SQL server and database were created. Check the GitHub Actions run log for success.
+
+**Expected output:** A working GitHub Actions pipeline that deploys an Azure SQL Database from a Bicep template.
+
+> **⚠️ WARNING:** Do not store secrets in the Bicep template or the workflow file. Use GitHub secrets. Rotate the SQL admin password regularly. The service principal should have the minimum permissions required for deployment, not Contributor on the entire subscription.
+
+---
+
+## Chapter Summary
+
+Infrastructure as code is not optional for a migration. It is the discipline that makes your environment reproducible, consistent, and auditable.
+
+Bicep is the recommended tool for Azure infrastructure. Terraform is the alternative if your organization already uses it. SqlPackage is the tool for schema deployment. The CI/CD pipeline orchestrates both.
+
+The pipeline stages are Build, Validate, Deploy to Staging, and Deploy to Production. Schema changes are the most dangerous part. Always generate the deployment script, review it, then execute it.
+
+The Azure SQL Database local container is a new tool for local development and CI/CD. It runs the Azure SQL Database engine locally, without an Azure subscription. Use it for schema validation and application testing, not for production performance benchmarking.
+
+Policy as code enforces governance. Define policies in code, deploy them through the pipeline, and use the compliance reports as audit evidence.
+
+The migration itself can be automated. Assessment, provisioning, and migration execution can be scripted. The decisions still require human judgment.
+
+**Next chapter:** We will move into Part VII and cover the industry case studies—financial services, healthcare, and e-commerce. These are the real-world scenarios that show how the principles in this book apply to the most demanding verticals.
+
+---
+
+## References and Source Notes
+
+- SqlPackage 170.5 and SQL Projects SDK 2.3 GA with deployment versioning, pre-plan scripts, and force-Azure-compatibility export: Microsoft Developer Blogs, Ignite 2026 roundup .
+- Azure SQL Database local development container public preview, ARM64 support, and local testing without Azure subscription: Microsoft Developer Blogs .
+- SQL project database-definition import and export APIs, CI/CD pre- and post-deployment scripts, and maximum vCore limits: Microsoft Developer Blogs, PASS Summit West roundup .
+- Modernize CLI (App+DB) end-to-end assessment and Azure Arc agentic assessment/migration optimization: Microsoft Developer Blogs, Ignite 2026 roundup .
+- Database Hub agentic assessment and Copilot integration: Microsoft Developer Blogs .
+
+**Verification Needed:** The Azure SQL Database container preview status and feature set should be verified against current Microsoft documentation before relying on it for CI/CD. The SqlPackage and SQL Projects SDK versions should be confirmed for your toolchain. The GitHub Actions workflow in the lab is simplified; production pipelines should include proper validation, approval gates, and rollback procedures.
+
+---
+
+
+
+
 I want to start this chapter with a confession. Financial services migrations are the ones that keep me up at night. Not because the technology is harder. Because the consequences of failure are different. A retail website that goes down for an hour loses revenue. A payment system that goes down for an hour loses trust. And in financial services, trust is the entire business.
 
 This case study is a composite. It is based on patterns I have seen across multiple financial services migrations, not a single client engagement. I have changed the names, the numbers, and the specific details. But the architecture, the challenges, and the lessons are real. I have labeled the illustrative elements so you can distinguish them from the principles.
