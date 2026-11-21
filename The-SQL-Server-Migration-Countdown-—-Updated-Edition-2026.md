@@ -272,11 +272,7 @@ The business case is not about technology. It is about risk, compliance, and fin
 
 # Chapter 2: What's New in SQL Server 2025 — The Migration Incentive
 
-**Book Title:** The SQL Server Migration Countdown — Updated Edition  
-**Author:** Ahsan Kabir  
-**Edition:** 2026–2027 Professional Reference  
-**Date:** November 2026  
-**Word Count:** ~3,800 (body)
+
 
 ---
 
@@ -565,11 +561,7 @@ Test on a copy. Capture baselines. Force plans as a safety net. Flip compatibili
 
 # Chapter 3: Choosing Your Azure Destination — The Decision That Haunts You for Years
 
-**Book Title:** The SQL Server Migration Countdown — Updated Edition  
-**Author:** Ahsan Kabir  
-**Edition:** 2026–2027 Professional Reference  
-**Date:** November 2026  
-**Word Count:** ~4,200 (body)
+
 
 ---
 
@@ -826,11 +818,7 @@ And remember: not every database should move. Azure Arc gives you governance for
 ---
 # Chapter 4: The Migration Project Plan — Where Good Intentions Go to Die
 
-**Book Title:** The SQL Server Migration Countdown — Updated Edition  
-**Author:** Ahsan Kabir  
-**Edition:** 2026–2027 Professional Reference  
-**Date:** November 2026  
-**Word Count:** ~4,500 (body)
+
 
 ---
 
@@ -1157,11 +1145,7 @@ Define success before you start. Put the business stakeholder in the room. Build
 
 # Chapter 5: Estate Discovery and Assessment — Finding the Landmines Before You Step on Them
 
-**Book Title:** The SQL Server Migration Countdown — Updated Edition  
-**Author:** Ahsan Kabir  
-**Edition:** 2026–2027 Professional Reference  
-**Date:** November 2026  
-**Word Count:** ~4,600 (body)
+
 
 ---
 
@@ -1455,11 +1439,7 @@ The scorecard is how you turn assessment into a plan. Five dimensions. A score f
 ---
 # Chapter 6: Performance Baseline and Capacity Planning — The Numbers That Save You From a 3 AM Wake-Up Call
 
-**Book Title:** The SQL Server Migration Countdown — Updated Edition  
-**Author:** Ahsan Kabir  
-**Edition:** 2026–2027 Professional Reference  
-**Date:** November 2026  
-**Word Count:** ~4,800 (body)
+
 
 ---
 
@@ -1752,4 +1732,283 @@ The SQL Server 2025 features—Optimized Locking, ADR, and Query Store for reada
 
 ---
 
+
+# Chapter 7: Schema and Application Compatibility — The Things That Break When You Are Not Looking
+
+**Book Title:** The SQL Server Migration Countdown — Updated Edition  
+**Author:** Ahsan Kabir  
+**Edition:** 2026–2027 Professional Reference  
+**Date:** November 2026  
+**Word Count:** ~4,700 (body)
+
+---
+
+I want to tell you about a conversation I had with a developer last month. He was confident. "Our app is pure ORM," he said. "Entity Framework. No stored procedures. No raw SQL. Migration will be easy."
+
+I asked him one question: "What does your ORM do when a connection drops mid-transaction?"
+
+He paused. Then he said, "It retries, I think."
+
+I asked him to check. He came back the next day with a different tone. The retry logic was enabled, but it was configured to retry on *any* exception—including constraint violations and deadlocks. The application had been silently retrying failed inserts, creating duplicate records in production. Nobody had noticed because the duplicates looked like legitimate orders.
+
+That is the kind of compatibility problem that does not show up in a DMA report. DMA tells you if your T-SQL will parse. It does not tell you if your application will behave correctly when the database starts returning different errors, different timings, or different isolation semantics.
+
+This chapter is about the gap between "schema compatibility" and "application compatibility." The first is a checklist. The second is a forensic investigation into how your application actually behaves when the ground shifts beneath it.
+
+---
+
+## 7.1 The Breaking Changes That DMA Catches (And the Ones It Misses)
+
+Data Migration Assistant is good at what it does. It will find deprecated syntax, unsupported features, and behavioral changes that Microsoft has documented. But it has blind spots, and those blind spots are where migrations fail.
+
+**What DMA catches:**
+- Deprecated T-SQL syntax that will not parse on the target.
+- Features that are unavailable on the target platform (e.g., CLR on Azure SQL Database).
+- Behavioral changes in system functions and views.
+
+**What DMA misses:**
+- Application-level dependencies on specific error codes or messages.
+- Retry logic that behaves differently on Azure SQL Database than on-premises.
+- Cross-database queries that DMA cannot see because they are in application code, not stored procedures.
+- The `VIEW SERVER STATE` permission change, which is a scripting breakage, not a syntax error.
+
+The last one deserves special attention because it is new in SQL Server 2025 and it will catch teams off guard. SQL Server 2025 removes Purview access policies and replaces them with fixed server-level roles . The old `VIEW SERVER STATE` permission is being replaced by `VIEW SERVER PERFORMANCE STATE` and `VIEW DATABASE PERFORMANCE STATE`. If your monitoring scripts, third-party tools, or custom dashboards use the old permission, they will break. DMA will not flag this. You have to search for it manually.
+
+**The search query I use:**
+
+```sql
+-- Find every stored procedure, function, and trigger that references VIEW SERVER STATE
+SELECT
+    OBJECT_SCHEMA_NAME(object_id) + '.' + OBJECT_NAME(object_id) AS object_name,
+    o.type_desc
+FROM sys.sql_modules m
+JOIN sys.objects o ON m.object_id = o.object_id
+WHERE m.definition LIKE '%VIEW SERVER STATE%';
+```
+
+Every result is a ticket. Every ticket needs to be evaluated against the new permissions model.
+
+---
+
+## 7.2 The Compatibility Level Decision: Why You Should Not Rush to 170
+
+I am going to say something that might surprise you. **You should not migrate to compatibility level 170 on day one.**
+
+I know the marketing material says 170 unlocks all the new intelligent query processing features. That is true. It is also true that 170 changes the query optimizer in ways that can break workloads that were tuned around the old behavior.
+
+Here is the reality. Compatibility level is a per-database setting, not a per-server setting . When you restore a database to SQL Server 2025 or migrate to Azure SQL, the database retains its old compatibility level until you explicitly change it. This is not a bug. It is a safety mechanism.
+
+**The staged approach I use with every client:**
+
+**Stage 1: Migrate at the source compatibility level.** If you are coming from SQL Server 2016 (level 130) or 2017 (level 140), migrate at that level first. Get the database running on the new platform. Validate that the application works. This is your foundation.
+
+**Stage 2: Move to 160 if you are coming from 130 or 140.** Compatibility level 160 is the SQL Server 2022 level. It introduces changes to the cardinality estimator but is less aggressive than 170. Run at 160 for at least two weeks. Monitor Query Store for plan regressions.
+
+**Stage 3: Move to 170 in a controlled window.** This is where the SQL Server 2025 features activate. OPPO, the expression-level CE feedback, and the new query optimizer behaviors become available . Do this in a maintenance window with a rollback plan. Force any regressed plans using `sp_query_store_force_plan`. Then monitor for a week before declaring success.
+
+**Why this matters:** The cardinality estimator changes between versions are cumulative. If you jump from 130 directly to 170, you are absorbing four generations of CE changes at once. The regression risk is not linear. It is exponential .
+
+---
+
+## 7.3 The Linked Server Breaking Change Nobody Warned You About
+
+This is the one that catches people because it is new in SQL Server 2025 and it is a *security* change, not a *feature* change.
+
+SQL Server 2025 includes changes to encryption that affect linked server connections. Specifically, the Microsoft OLE DB Driver 19 has different default values for the encryption parameter. Existing linked server configurations might fail after upgrade unless a valid certificate is provided .
+
+**What this looks like in practice:** Your linked server worked fine on SQL Server 2017. You upgrade to SQL Server 2025. Suddenly, queries that use the linked server fail with an error about the certificate chain being issued by an untrusted authority .
+
+**The fix depends on your security posture:**
+
+**Option 1 (Recommended):** Configure the SQL Server instance to use a trusted certificate—either a public commercial certificate or one from your internal certificate authority. This is the secure option.
+
+**Option 2 (Less secure):** Override the secure default by setting `TrustServerCertificate=True` on the linked server connection. This tells the provider to trust the self-signed certificate. It works, but it weakens security.
+
+**The same issue affects replication.** If you are using transactional, snapshot, peer-to-peer, or merge replication, and you have a remote distributor without a trusted certificate, replication components will fail after upgrade . You can preemptively fix this by configuring certificates before the upgrade, or you can fix it afterward using `sp_changedistributor_property` to set `trust_distributor_certificate=yes` .
+
+**My advice:** Inventory every linked server and every replication topology before you migrate. Decide which ones need trusted certificates and which can tolerate the less secure override. Do this during assessment, not during cutover.
+
+---
+
+## 7.4 Application Connection Patterns: The Silent Killer
+
+I have said this before, but it bears repeating: **the connection string is the most dangerous object in your migration.**
+
+Not because it is complex. Because it is everywhere. It is in config files, environment variables, Azure Key Vault secrets, CI/CD pipelines, developer laptops, and sometimes in a stored procedure that was written in 2009 and hardcodes the server name.
+
+**The four connection patterns that break during migration:**
+
+**Pattern 1: Hardcoded server names.** Somewhere in your application, there is a string that says `Server=SQLPROD01;Database=Orders;...`. When the server name changes to `sqlprod01.database.windows.net`, that string breaks. Find them all before cutover.
+
+**Pattern 2: Retry logic that retries the wrong things.** Azure SQL Database has transient faults—brief connectivity blips that resolve on their own. The recommended approach is to use a retry strategy that handles transient errors . But if your retry logic is configured to retry *all* exceptions, it will retry constraint violations and deadlocks, creating duplicate data or masking real problems. I mentioned this at the start of the chapter. It is more common than you think.
+
+**Pattern 3: Connection pooling assumptions.** On-premises, connections to a local server are fast. The connection pool warms up quickly. In Azure, the first connection to a serverless database after a pause takes seconds. If your application assumes connections are always instant, it will time out. The fix is to either use provisioned (not serverless) compute for latency-sensitive workloads, or to implement connection warm-up logic.
+
+**Pattern 4: Transaction scope and retry strategies.** If you are using Entity Framework Core with retry-on-failure enabled, and you are also using explicit transactions, you will hit an exception: "The configured execution strategy does not support user-initiated transactions" . The retry strategy needs to wrap the entire transaction, not individual operations. This requires code changes that nobody plans for during a "simple" migration.
+
+**The application compatibility checklist:**
+
+| **Check** | **What to Look For** | **Action Required** |
+|:---|:---|:---|
+| Connection strings | Hardcoded server names, IP addresses, instance names | Inventory all locations; update before cutover |
+| Retry logic | Retry-on-all-exceptions, no transient fault detection | Review and reconfigure; use `SqlDatabaseTransientErrorDetectionStrategy` or EF Core's `EnableRetryOnFailure` |
+| Transaction handling | Explicit transactions with retry enabled | Wrap transaction in execution strategy; test commit failure scenarios |
+| Timeout values | Default connection timeout (15s) may be too short for Azure cold starts | Increase for serverless; test under load |
+| Pooling assumptions | Assumption of instant connection availability | Warm-up logic or provisioned compute |
+| Error handling | Dependence on specific error numbers or messages | Test with Azure SQL error codes; update handlers |
+
+---
+
+## 7.5 Cross-Database Dependencies: The Blocker That Has Not Gone Away
+
+I need to correct something I said in an earlier chapter. I mentioned that Azure SQL Database Hyperscale now supports cross-database queries in limited preview. That is true, but it is a **limited preview** . It is not generally available. It is not supported for production workloads unless you have explicitly enrolled and accepted the preview terms.
+
+For the vast majority of enterprises migrating in 2027, **cross-database queries are still a blocker for Azure SQL Database.** If your application uses three-part naming (`DatabaseA.dbo.TableName`), you need Azure SQL Managed Instance or SQL Server on Azure VMs.
+
+The assessment query I use to find cross-database references:
+
+```sql
+-- This is a starting point. Dynamic SQL will evade it.
+SELECT
+    OBJECT_SCHEMA_NAME(object_id) + '.' + OBJECT_NAME(object_id) AS object_name,
+    definition
+FROM sys.sql_modules
+WHERE definition LIKE '%.[dbo].%'
+   OR definition LIKE '%.%.%.%'
+ORDER BY object_name;
+```
+
+This will produce false positives. Table aliases sometimes look like three-part names. But it will catch the obvious cases. For dynamic SQL, you need to review application code manually.
+
+**The decision tree:**
+- Does the application use cross-database queries? If yes → Managed Instance or VM.
+- Does the application use cross-database queries but you are willing to rewrite them? If yes → Azure SQL Database may be viable after refactoring.
+- Does the application use cross-database queries and you cannot rewrite them? If yes → Managed Instance is the only PaaS option.
+
+---
+
+## 7.6 The SQL Server 2025 Features That Change Application Behavior
+
+I covered the IQP features in Chapter 2. Here, I want to focus on the ones that affect application compatibility—the features that can change query results or performance in ways that break assumptions.
+
+**Optional Parameter Plan Optimization (OPPO).** This feature detects queries with `WHERE col = @p OR @p IS NULL` patterns and generates multiple plans based on whether the parameter is NULL or not NULL . For most applications, this is a performance improvement. But if your application has logic that depends on a specific plan shape—maybe a report that intentionally returns a broad result set when a parameter is NULL—OPPO might choose a different plan that returns different data. This is rare, but it happens. Test your optional-parameter queries explicitly.
+
+**Expression-level CE Feedback.** At compatibility level 170, CE Feedback extends to expressions, not just columns . This means the optimizer can learn to correct row estimates for things like `WHERE YEAR(OrderDate) = @year` or `WHERE Price * Quantity > @threshold`. If your application has queries like this, the plan may change after migration. Monitor Query Store for plan regressions.
+
+**The new permissions model.** I mentioned this earlier, but it belongs here too. If your application connects with a login that has `VIEW SERVER STATE` and uses DMVs for monitoring, that login will need the new permission. If the application does not have the permission, the DMV queries will fail. This is a breakage, not a performance issue.
+
+---
+
+## 7.7 Testing the Application Against the Target: The Protocol
+
+I have a testing protocol that I enforce with every client. It is not optional. It is the difference between a successful cutover and a rollback at 1 AM.
+
+**Phase 1: Connectivity test.** Can the application connect to the target? Does the connection string work? Does authentication work? This is the simplest test, and it catches the most obvious failures.
+
+**Phase 2: Smoke test.** Can the application perform its core functions? Log in. Create a record. Read a record. Update a record. Delete a record. Run the main report. This is the test the application owner defines. It should take less than fifteen minutes and cover the critical paths.
+
+**Phase 3: Transaction integrity test.** Does the application handle rollbacks correctly? Does it handle deadlocks correctly? Does the retry logic behave as expected? This is where you test the scenarios that only happen under load—two users updating the same record, a transaction that fails halfway through, a connection drop during commit.
+
+**Phase 4: Performance test.** Does the application perform within the agreed threshold? This is not a full load test. It is a representative test with production-like data volumes. If you have a 10GB database in production, test with 10GB, not 100MB.
+
+**Phase 5: Failure test.** What happens when the database is unavailable? Does the application fail gracefully? Does it retry? Does it log the error? This is the test that separates resilient applications from fragile ones.
+
+| **Test Phase** | **Who Runs It** | **Success Criteria** | **Failure Action** |
+|:---|:---|:---|:---|
+| Connectivity | DBA | Connection succeeds | Fix connection string; verify network |
+| Smoke | Application Owner | Core functions work | Debug application errors; check compatibility |
+| Transaction Integrity | DBA + App Owner | Rollback and retry work correctly | Review retry logic; test with simulated failures |
+| Performance | DBA | Within 20% of baseline | Investigate plan regressions; tune |
+| Failure | DBA + App Owner | Graceful degradation or retry | Improve error handling; document known issues |
+
+---
+
+## 🧪 Lab 7A: Resolve DMA Breaking Changes in a Test Database
+
+**Objective:** Take a DMA assessment report, identify breaking changes, and fix them in a test database before migration.
+
+**Prerequisites:**
+- A DMA assessment report for a test database.
+- A SQL Server 2025 instance (Developer Edition is fine).
+- A restored copy of the database.
+
+**Step 1: Review the DMA report**
+
+Open the DMA report and identify:
+- **Breaking changes:** Issues that will cause migration to fail.
+- **Behavioral changes:** Issues that may cause different behavior after migration.
+- **Feature parity issues:** Features that are not available on the target platform.
+
+**Step 2: Prioritize fixes**
+
+Create a list with three columns: Issue, Severity (High/Medium/Low), and Fix Required.
+
+High severity issues are blockers. They must be fixed before migration. Medium severity issues may cause problems but have workarounds. Low severity issues are informational.
+
+**Step 3: Fix the top three high-severity issues**
+
+For each issue, write the T-SQL or application code change required. Test the change on the restored database.
+
+Example: If DMA reports that `sp_MSforeachdb` is unsupported, replace it with a cursor-based approach or a documented alternative.
+
+```sql
+-- Example: Replace sp_MSforeachdb with a documented alternative
+-- (This is a simplified example. Production code should be more robust.)
+DECLARE @dbname sysname;
+DECLARE db_cursor CURSOR FOR
+SELECT name FROM sys.databases WHERE database_id > 4;
+
+OPEN db_cursor;
+FETCH NEXT FROM db_cursor INTO @dbname;
+WHILE @@FETCH_STATUS = 0
+BEGIN
+    DECLARE @sql nvarchar(max) = N'USE ' + QUOTENAME(@dbname) + N'; DBCC CHECKDB;';
+    EXEC sp_executesql @sql;
+    FETCH NEXT FROM db_cursor INTO @dbname;
+END
+CLOSE db_cursor;
+DEALLOCATE db_cursor;
+```
+
+**Step 4: Test the fixes**
+
+Run the application's smoke test against the modified test database. Verify that the fixes did not introduce new issues.
+
+**Step 5: Document**
+
+Create a remediation log with: Issue, Fix Applied, Test Result, and Date. This becomes part of your migration evidence for the compliance team.
+
+**Expected output:** A test database that passes the application smoke test on the target platform, with a documented remediation log.
+
+> **⚠️ WARNING:** Do not fix all DMA issues at once. Fix the high-severity blockers first, test, then move to the next. A big-bang fix will introduce new problems that are harder to diagnose.
+
+---
+
+## Chapter Summary
+
+Schema compatibility is a checklist. Application compatibility is an investigation. DMA will find the deprecated syntax. It will not find the hardcoded server name, the retry logic that retries the wrong errors, or the cross-database query in the application code.
+
+Compatibility level should be staged, not rushed. Migrate at the source level, then move to 160, then to 170. Each stage is a controlled change with a rollback plan.
+
+The SQL Server 2025 breaking changes that catch people are the linked server encryption change and the permissions model change. Both are security-driven. Both require manual inventory and remediation. DMA will not flag them.
+
+Test the application against the target before you cut over. Connectivity, smoke, transaction integrity, performance, and failure. Five phases. No shortcuts.
+
+**Next chapter:** We will begin the migration execution section—the methodologies, the tooling, and the cutover playbook. This is where the planning becomes execution, and where the 3 AM calls happen if the planning was incomplete.
+
+---
+
+## References and Source Notes
+
+- SQL Server 2025 discontinued features including DQS, MDS, Synapse Link, and Purview access policies replaced by fixed server-level roles: Microsoft Learn, Discontinued Database Engine Functionality .
+- SQL Server 2025 breaking changes to linked servers and replication due to OLE DB Driver 19 encryption defaults: Microsoft Learn, Breaking Changes to Database Engine Features .
+- Compatibility level 170 differences including OAEP-256 padding, regular expressions, and AI_GENERATE_CHUNKS: Microsoft Learn, ALTER DATABASE Compatibility Level .
+- Staged compatibility level upgrade pattern with Query Store guardrails: GitHub, MSSQL Skills Migration Compatibility reference .
+- OPPO and expression-level CE feedback requirements (compatibility level 170 for OPPO, 160 for expression CE feedback): Microsoft Learn, Intelligent Query Processing .
+- Azure SQL Database transient fault handling and retry strategies: Microsoft Learn, Working with Transient Errors .
+- EF Core connection resiliency and transaction handling with retry strategies: Entity Framework Core documentation .
+
+**Verification Needed:** The linked server encryption change behavior may vary depending on the OLE DB driver version installed and the specific certificate configuration. Test in a controlled environment before upgrading production instances. Preview feature availability (cross-database queries in Hyperscale) is subject to change; verify current status before relying on it for production planning.
+
+---
 
