@@ -497,4 +497,246 @@ The 90-day plan: build the AI verification habit, build the governance knowledge
 
 ---
 
+# Chapter 31: Capstone Lab — The End-to-End Migration Project (Everything You Have Learned, Applied)
+
+**Book Title:** The SQL Server Migration Countdown — Updated Edition  
+**Author:** Ahsan Kabir  
+**Edition:** 2026–2027 Professional Reference  
+**Date:** November 2026  
+**Word Count:** ~5,200 (body)
+
+---
+
+I want to start this final chapter with a confession that every trainer eventually makes: the capstone is not really about the technology. It is about whether you can hold all the pieces in your head at the same time.
+
+Over the past thirty chapters, we have covered assessment, destination selection, baseline capture, compatibility validation, migration execution, cutover discipline, FinOps, Azure Arc, security, performance tuning, and feature validation. Each chapter was a single discipline. The capstone is all of them, in sequence, under a simulated deadline, with the constraints that real projects have: limited time, incomplete information, and a business that expects results.
+
+This lab is designed to be run as a complete project simulation. You will not have a production environment. You will have a test environment, a set of constraints, and a deliverable list. The goal is not to migrate a real database. The goal is to prove that you can execute the process from Chapter 1 through Chapter 30 without skipping the steps that matter.
+
+I have structured this as a fourteen-day sprint. You can compress it or extend it. What matters is that you complete every phase and produce every deliverable. If you skip the assessment, you will not know what you missed. If you skip the rollback test, you will not know whether your rollback plan works.
+
+---
+
+## 31.1 The Scenario: What You Are Migrating
+
+You are the lead DBA for a mid-sized organization. The source environment is a SQL Server 2016 instance running on a physical server. The instance hosts three databases: a 50GB OLTP database (Orders), a 200GB reporting database (Reporting), and a 10GB reference database (Reference). The application uses cross-database queries between Orders and Reference. The Reporting database has a nightly ETL job that runs as a SQL Agent job. The application connects with a SQL login that has `VIEW SERVER STATE` for monitoring.
+
+The target environment is Azure SQL Managed Instance. The organization has Software Assurance on the SQL Server licenses and wants to use Azure Hybrid Benefit. The cutover window is four hours. The RPO is fifteen minutes. The RTO is one hour. The compliance team requires that all databases have TDE enabled and that vulnerability assessment is active on the target.
+
+The SQL Server 2025 update policy is required because the organization wants Optimized Locking and DOP Feedback for the OLTP workload. The Reporting database does not need those features, but it must be on the same instance because the ETL job uses cross-database queries to the Orders database.
+
+---
+
+## 31.2 Phase 1: Assessment and Planning (Days 1–3)
+
+**Objective:** Produce a complete assessment report and a migration plan that addresses every constraint in the scenario.
+
+**Step 1: Run the assessment queries.**
+
+Use the DMA assessment from Chapter 5. Run it against the source instance. Document the compatibility issues, the instance-level dependencies, and the permissions that will need to change.
+
+**Step 2: Capture the baseline.**
+
+Use the Query Store and DMV queries from Chapter 6. Capture the top ten queries by CPU, by logical reads, and by duration for the Orders database. Capture the wait statistics during a representative workload. Capture the storage IOPS and latency. Document the baseline in a format you can compare against after migration.
+
+**Step 3: Document the dependencies.**
+
+Create a dependency map. List every cross-database query, every SQL Agent job, every linked server, and every login that has `VIEW SERVER STATE`. For each dependency, note whether it will work on Managed Instance as-is, requires a change, or requires a workaround.
+
+**Step 4: Produce the assessment report.**
+
+The report should include: the compatibility findings, the baseline metrics, the dependency map, and a risk assessment. The risk assessment should identify the top three risks and the mitigation for each.
+
+**Deliverable:** `Assessment_Report.md` with the compatibility findings, baseline metrics, dependency map, and risk assessment.
+
+---
+
+## 31.3 Phase 2: Target Provisioning and Configuration (Days 4–5)
+
+**Objective:** Provision the Managed Instance with the correct configuration for the scenario.
+
+**Step 1: Provision the instance.**
+
+Create a Managed Instance with the SQL Server 2025 update policy. Choose the Business Critical tier because the OLTP workload is latency-sensitive. Enable zone redundancy. Configure the storage according to the capacity plan from the baseline.
+
+**Step 2: Configure networking.**
+
+Create the VNet and subnet. Delegate the subnet to Managed Instance. Configure the NSG rules. Verify connectivity from the source environment to the target.
+
+**Step 3: Configure security.**
+
+Enable TDE on the target instance. Configure Microsoft Defender for SQL. Enable the vulnerability assessment. Configure the auditing to meet the compliance requirement.
+
+**Step 4: Document the configuration.**
+
+Create a configuration record that lists every setting and why it was chosen. This is the evidence trail for the compliance team.
+
+**Deliverable:** `Target_Configuration.md` with the instance specifications, networking configuration, and security settings.
+
+---
+
+## 31.4 Phase 3: Migration Execution (Days 6–8)
+
+**Objective:** Migrate the three databases to Managed Instance using the appropriate method.
+
+**Step 1: Choose the method.**
+
+The Orders database is 50GB and has a four-hour cutover window. The Reporting database is 200GB and has a nightly ETL job. The Reference database is 10GB and is relatively static.
+
+For the Orders and Reference databases, use the Managed Instance link for continuous replication with a controlled cutover. The link provides near-real-time replication and a tested failover path . For the Reporting database, use the Managed Instance link as well, because the database must be on the same instance as Orders and the cutover must be coordinated.
+
+**Step 2: Prepare the source for the link.**
+
+Verify that the source instance meets the prerequisites: SQL Server 2016 SP3 or later, the Azure Connect pack installed, and network connectivity to Azure . Create the certificates for the link authentication.
+
+**Step 3: Configure the link.**
+
+Use SSMS or the scripts to configure the link between the source instance and the Managed Instance. Start the replication. Monitor the link health until the databases are synchronized.
+
+**Step 4: Validate the migration.**
+
+Run the row count and checksum validation queries from Chapter 9. Compare the source and target for all three databases. Run the application smoke test against the target.
+
+**Deliverable:** `Migration_Validation.md` with the link configuration, synchronization status, and validation results.
+
+---
+
+## 31.5 Phase 4: Cutover Execution (Day 9)
+
+**Objective:** Execute the cutover using the runbook from Chapter 14.
+
+**Step 1: Prepare the runbook.**
+
+Create a minute-by-minute runbook for the cutover. Include the write freeze, the final synchronization, the go/no-go decision, the connection string update, and the smoke test. Define the rollback trigger and the rollback procedure.
+
+**Step 2: Execute the cutover (simulated).**
+
+In your test environment, execute the cutover following the runbook. Time each step. Record the actual duration versus the expected duration. Record any deviations from the plan.
+
+**Step 3: Validate the cutover.**
+
+Run the smoke test. Verify that the application connects to the target. Verify that the SQL Agent jobs are running. Verify that the cross-database queries work. Verify that the permissions are correct.
+
+**Deliverable:** `Cutover_Runbook.md` with the executed timeline, actual durations, deviations, and validation results.
+
+---
+
+## 31.6 Phase 5: Post-Migration Validation (Days 10–11)
+
+**Objective:** Validate that the SQL Server 2025 features are working and that the security posture meets the compliance requirement.
+
+**Step 1: Validate the IQP features.**
+
+Run the validation queries from Chapter 23. Check that Optimized Locking is enabled. Check that DOP Feedback has entries in `sys.query_store_plan_feedback`. Check that the compatibility level is 170. Document the results.
+
+**Step 2: Validate the security posture.**
+
+Verify that TDE is enabled on all databases. Verify that Defender for SQL is active. Verify that the vulnerability assessment is configured and has run. Verify that the auditing is capturing the required events.
+
+**Step 3: Compare the performance.**
+
+Run the top ten queries from the baseline against the target. Compare the duration and CPU to the baseline. Identify any regressions and document the investigation plan for each.
+
+**Deliverable:** `Post_Migration_Validation.md` with the feature validation results, security validation, and performance comparison.
+
+---
+
+## 31.7 Phase 6: FinOps and Governance (Days 12–13)
+
+**Objective:** Establish the ongoing cost and governance rhythm.
+
+**Step 1: Calculate the cost.**
+
+Use the Azure pricing calculator to estimate the monthly cost of the Managed Instance with Azure Hybrid Benefit. Include the compute, storage, backup, and networking. Document the assumptions.
+
+**Step 2: Configure the reservation strategy.**
+
+Using the "reserve the floor, flex the ceiling" strategy from Chapter 16, determine the reservation quantity for the instance. Document the rationale.
+
+**Step 3: Configure the governance.**
+
+Apply Azure Policy to the Managed Instance for the compliance requirements. Configure the alerting for the key metrics from Chapter 19. Document the alert routing and the on-call procedure.
+
+**Deliverable:** `FinOps_and_Governance.md` with the cost estimate, reservation strategy, and governance configuration.
+
+---
+
+## 31.8 Phase 7: Final Report and Lessons Learned (Day 14)
+
+**Objective:** Produce the final project report and document the lessons learned.
+
+**Step 1: Compile the deliverables.**
+
+Review all previous deliverables. Ensure that each one is complete and consistent with the others. Identify any gaps or inconsistencies.
+
+**Step 2: Write the executive summary.**
+
+The executive summary should state the project outcome, the key metrics, the risks that were mitigated, and the remaining risks. It should be one page.
+
+**Step 3: Document the lessons learned.**
+
+For each phase, document what went according to plan, what deviated, and what you would do differently. Be honest. The lessons learned are the most valuable output of the capstone.
+
+**Deliverable:** `Final_Report.md` with the executive summary, lessons learned, and a consolidated list of all deliverables.
+
+---
+
+## 31.9 The Capstone Deliverables Checklist
+
+| **Phase** | **Deliverable** | **Required Content** | **Completed?** |
+|:---|:---|:---|:---|
+| Phase 1 | Assessment Report | Compatibility findings, baseline, dependency map, risk assessment | ☐ |
+| Phase 2 | Target Configuration | Instance specs, networking, security settings | ☐ |
+| Phase 3 | Migration Validation | Link configuration, sync status, row counts/checksums | ☐ |
+| Phase 4 | Cutover Runbook | Timeline, actual durations, deviations, validation | ☐ |
+| Phase 5 | Post-Migration Validation | IQP features, security posture, performance comparison | ☐ |
+| Phase 6 | FinOps and Governance | Cost estimate, reservation strategy, policy/alerting | ☐ |
+| Phase 7 | Final Report | Executive summary, lessons learned, deliverable index | ☐ |
+
+---
+
+## 31.10 The Final Word
+
+I have been teaching this material for fifteen years. The technology changes. The platforms change. The features change. But the discipline does not.
+
+The migration that succeeds is not the one with the most advanced tooling. It is the one where the team did the assessment, captured the baseline, tested the rollback, and validated the outcome. The migration that fails is not the one where the technology was wrong. It is the one where someone skipped a step because they were in a hurry.
+
+You have the playbook now. The assessment queries. The baseline metrics. The destination decision framework. The migration methods. The cutover runbook. The validation queries. The FinOps rhythm. The governance model. The career strategy.
+
+What you do with it is up to you.
+
+The 2029 deadline is real. The ESU bridge is closing. The SQL Server 2016 instances are already out of support. The SQL Server 2017 instances are next. The organizations that plan now will have a controlled transition. The organizations that wait will have an emergency.
+
+You are not the organization that waits. You are the one who read the book.
+
+Now go run the capstone. Then go run the real migration.
+
+---
+
+## Chapter Summary
+
+The capstone is a complete project simulation that applies every discipline from the previous thirty chapters. It is structured as a fourteen-day sprint with seven phases: assessment and planning, target provisioning, migration execution, cutover execution, post-migration validation, FinOps and governance, and final report.
+
+The deliverables are the evidence trail. They prove that the process was followed and that the outcome was validated. In a real migration, these deliverables are what the compliance team reviews and what the auditor accepts.
+
+The technology will change. The discipline does not. Assessment, baseline, validation, cutover, and governance are the constants. Master them, and you can migrate any workload to any platform.
+
+---
+
+## References and Source Notes
+
+- Managed Instance link for continuous replication and controlled cutover, including SQL Server 2016 SP3 prerequisites and network connectivity requirements: Microsoft Learn, Managed Instance link overview .
+- SQL Server 2025 update policy feature set including Optimized Locking, DOP Feedback, and restore/link capabilities: Microsoft Learn, Update policy .
+- Managed Instance migration overview including Business Critical tier for latency-sensitive workloads and 99.99% availability: Microsoft Learn, Migration overview .
+- DMS and LRS as alternative migration methods: Microsoft Learn, Migration guide .
+- Azure Arc for on-premises instances that cannot migrate: Microsoft Learn, Azure Arc-enabled SQL Server .
+- Database Hub in Fabric for unified estate monitoring (preview): Microsoft Learn, Database Hub FAQ .
+- Serverless compute tier for intermittent workloads: Microsoft Learn, Serverless tier .
+
+**Verification Needed:** The capstone scenario is a composite designed for training. The specific database sizes, cutover windows, and compliance requirements should be adjusted for your environment. The Managed Instance link cutover procedure should be validated in a staging environment before production use. The SQL Server 2025 update policy feature availability should be confirmed against current Microsoft documentation for your instance configuration.
+
+---
+
+**The book is complete.**
+
 
