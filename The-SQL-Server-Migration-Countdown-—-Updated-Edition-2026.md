@@ -1453,4 +1453,303 @@ The scorecard is how you turn assessment into a plan. Five dimensions. A score f
 **Verification Needed:** The exact behavior of `sp_MSforeachdb` on Managed Instance and Azure SQL Database should be tested in a controlled environment before relying on any workaround. The permissions model change is documented for SQL Server 2025, but the specific impact on third-party monitoring tools varies by vendor. Verify with your tool vendors before cutover.
 
 ---
+# Chapter 6: Performance Baseline and Capacity Planning — The Numbers That Save You From a 3 AM Wake-Up Call
+
+**Book Title:** The SQL Server Migration Countdown — Updated Edition  
+**Author:** Ahsan Kabir  
+**Edition:** 2026–2027 Professional Reference  
+**Date:** November 2026  
+**Word Count:** ~4,800 (body)
+
+---
+
+I want to tell you about a client who almost signed off on the wrong Azure VM size. Their on-premises SQL Server was running on a beefy physical box—32 cores, 512 GB RAM, and a SAN that could push 40,000 IOPS. When we ran Azure Migrate, it suggested a D-series VM with 16 cores and 64 GB RAM. The CIO looked at the number and said, "That seems small. Are you sure?"
+
+I was sure. Azure Migrate was right about the CPU and memory. But it was wrong about the storage. The assessment had captured average IOPS during business hours, not the peak IOPS during the month-end close. When we dug into the performance counters, we found that the SAN was hitting 38,000 IOPS for six hours every month. The D-series VM could not come close to that. We would have migrated, declared success, and then discovered on the first month-end close that the system was unusable.
+
+That is what this chapter is about. **Capacity planning is not about averages. It is about peaks, bursts, and the workloads that only show up when nobody is watching.**
+
+I am going to walk you through the baseline metrics that actually matter, the Azure SKU mapping that works in practice (not just on paper), and the specific traps in translating on-premises performance to Azure. I am also going to cover the SQL Server 2025 and Azure SQL capabilities that change the capacity conversation in late 2026—because the platform has evolved, and your sizing methodology needs to evolve with it.
+
+---
+
+## 6.1 Why Averages Lie: The Peak That Kills You
+
+I have a rule that I repeat to every client: **never size a SQL Server based on average utilization.** Averages are comfortable. They make your current server look over-provisioned. They make the cloud migration look cheap. They are also almost always wrong.
+
+Here is why. SQL Server workloads are bursty by nature. A typical OLTP system might run at 15% CPU most of the day, then spike to 85% during the morning order entry rush. A data warehouse might sit idle for twenty hours, then saturate every core during the nightly ETL window. A reporting server might be quiet all month, then run the financial close reports for three days straight.
+
+If you size for the average, you will undersize for the peak. And the peak is when the business cares.
+
+**The metrics you must capture, and why:**
+
+**CPU utilization at the 95th percentile, not the average.** The 95th percentile tells you what the server looks like during the busiest 5% of the time. That is the number you need to size for. If your 95th percentile CPU is 80%, a target with less CPU than the source will be a problem.
+
+**Memory: Page Life Expectancy and Buffer Pool usage.** PLE is a rough indicator of memory pressure, but it is not the whole story. You need to know how much memory the buffer pool is actually using, how much is plan cache, and how much is stolen by other components. SQL Server on Azure VMs has the same memory architecture as on-premises, but the VM size determines the ceiling.
+
+**Storage: IOPS and throughput at peak, not average.** This is where most capacity plans fail. Azure Migrate can collect performance data, but you need to ensure it captures the peak windows—month-end, quarter-end, batch processing, backup windows. If the assessment only saw Tuesday afternoon, it will undersize your storage.
+
+**Wait statistics: the top waits that indicate resource pressure.** If your top wait is `PAGEIOLATCH_SH`, you are storage-bound. If it is `CXPACKET` or `CXCONSUMER`, you are parallelism-bound. If it is `RESOURCE_SEMAPHORE`, you are memory-grant-bound. Each of these tells you which Azure resource needs more headroom.
+
+---
+
+## 6.2 The Baseline: What to Capture Before You Move
+
+Microsoft's migration guidance is clear on this: establish a performance baseline on the source, then compare it to the target . But the guidance is sometimes too general. Let me give you the specific queries and counters I use.
+
+**Query Store is your first stop.** If you are on SQL Server 2016 or later, Query Store has been collecting execution history. Before you migrate, capture the top queries by CPU, by logical reads, and by duration. Save that data. You will use it to validate the target.
+
+```sql
+-- Top 20 queries by average CPU time
+SELECT TOP 20
+    q.query_id,
+    p.plan_id,
+    rs.count_executions,
+    CAST(rs.avg_cpu_time / 1000.0 AS decimal(18, 2)) AS avg_cpu_ms,
+    CAST(rs.avg_duration / 1000.0 AS decimal(18, 2)) AS avg_duration_ms,
+    rs.avg_logical_io_reads,
+    qt.query_sql_text
+FROM sys.query_store_runtime_stats AS rs
+JOIN sys.query_store_plan AS p ON p.plan_id = rs.plan_id
+JOIN sys.query_store_query AS q ON q.query_id = p.query_id
+JOIN sys.query_store_query_text AS qt ON qt.query_text_id = q.query_text_id
+ORDER BY rs.avg_cpu_time DESC;
+```
+
+**DMVs for I/O latency.** The `sys.dm_io_virtual_file_stats` view gives you read and write latency per file. Capture this before migration and compare it after. A file that had 2ms latency on-premises and has 15ms latency on Azure is a problem, even if the IOPS number looks fine .
+
+```sql
+SELECT
+    DB_NAME(database_id) AS database_name,
+    file_id,
+    io_stall_read_ms / NULLIF(num_of_reads, 0) AS avg_read_latency_ms,
+    io_stall_write_ms / NULLIF(num_of_writes, 0) AS avg_write_latency_ms,
+    num_of_bytes_read / NULLIF(num_of_reads, 0) AS avg_bytes_per_read
+FROM sys.dm_io_virtual_file_stats(NULL, NULL)
+ORDER BY avg_read_latency_ms DESC;
+```
+
+**Wait statistics.** The top waits tell you where the bottleneck is. Capture a representative sample during a peak period.
+
+```sql
+SELECT TOP 10
+    wait_type,
+    wait_time_ms / 1000.0 AS wait_time_seconds,
+    waiting_tasks_count,
+    wait_time_ms / NULLIF(waiting_tasks_count, 0) AS avg_wait_ms
+FROM sys.dm_os_wait_stats
+WHERE wait_type NOT IN (
+    'CLR_SEMAPHORE', 'LAZYWRITER_SLEEP', 'RESOURCE_QUEUE',
+    'SLEEP_TASK', 'SLEEP_SYSTEMTASK', 'SQLTRACE_BUFFER_FLUSH',
+    'WAITFOR', 'LOGMGR_QUEUE', 'CHECKPOINT_QUEUE',
+    'REQUEST_FOR_DEADLOCK_SEARCH', 'XE_TIMER_EVENT', 'BROKER_TO_FLUSH',
+    'BROKER_TASK_STOP', 'CLR_MANUAL_EVENT', 'CLR_AUTO_EVENT',
+    'DISPATCHER_QUEUE_SEMAPHORE', 'FT_IFTS_SCHEDULER_IDLE_WAIT',
+    'XE_DISPATCHER_WAIT', 'XE_DISPATCHER_JOIN', 'SQLTRACE_INCREMENTAL_FLUSH_SLEEP'
+)
+ORDER BY wait_time_ms DESC;
+```
+
+**Memory counters.** PerfMon counters for `SQLServer:Buffer Manager\Page life expectancy`, `SQLServer:Memory Manager\Total Server Memory (KB)`, and `SQLServer:Memory Manager\Target Server Memory (KB)`. The gap between total and target tells you if SQL Server is under memory pressure.
+
+---
+
+## 6.3 Translating On-Premises Capacity to Azure: The Mapping That Works
+
+This is where the art meets the science. Azure offers dozens of VM sizes, three storage tiers, and two PaaS platforms. The mapping is not one-to-one. Let me give you the framework I use.
+
+### SQL Server on Azure VMs: Sizing the VM
+
+Microsoft's guidance on VM sizing is more specific than you might expect . The key recommendations:
+
+**Memory-to-vCore ratio matters more than absolute numbers.** For mission-critical OLTP, start with an 8:1 ratio (8 GB RAM per vCore). The Ebdsv5 series is recommended as the starting point for most SQL Server workloads because it offers a good balance of memory, storage throughput, and cost . For data warehouse workloads, go higher—16:1 or more with the Mdsv3 series.
+
+**Throughput matters more than IOPS for certain workloads.** If your workload is dominated by large sequential reads—analytics, ETL, index maintenance—the storage pipe (MB/s) becomes the bottleneck before IOPS does. The Mbdsv3 series offers some of the highest throughput-to-vCore ratios in Azure . For typical OLTP, IOPS matter more.
+
+**Do not ignore the VM-level IOPS cap.** This is the trap that catches people. An Azure VM has a maximum IOPS and throughput limit at the VM level, regardless of how many disks you attach. If you attach four Premium SSDs that can each do 5,000 IOPS, but the VM size caps at 12,800 IOPS, you get 12,800, not 20,000. You need to check both the disk limits and the VM limits.
+
+**TempDB on local SSD.** Many Azure VM series offer local ephemeral storage (NVMe or SSD) that is ideal for TempDB. The Lsv4 series, for example, offers up to 240 GB per vCore of local NVMe storage for TempDB workloads . This can dramatically improve TempDB performance compared to remote storage, but it comes with a caveat: the data is ephemeral. If the VM is deallocated, the data is lost. TempDB is recreated on startup, so this is acceptable, but you need to configure TempDB file placement correctly in the SQL Server startup parameters.
+
+### Azure SQL Managed Instance: General Purpose vs. Business Critical
+
+This decision is simpler than VM sizing, but it has a significant performance implication that many teams miss.
+
+**General Purpose** uses remote storage with latency between 5ms and 10ms. It is suitable for most general-purpose workloads . If your on-premises storage was a SAN with 2ms latency, General Purpose will feel slower. That is not a bug. It is the architecture.
+
+**Business Critical** uses local SSD storage with latency of 1–2ms. It is designed for applications that require low latency, fast recovery, and strict availability requirements . If your workload is latency-sensitive—high-frequency trading, real-time bidding, or any OLTP system where every millisecond matters—Business Critical is the only option.
+
+The cost difference is significant. Business Critical is roughly 2.7 times the price of General Purpose for the same vCore count . Do not pay for Business Critical unless your workload needs it. But do not undersize to General Purpose if your baseline shows 2ms latency requirements. You will spend more in performance remediation than you saved on the tier.
+
+### Azure SQL Database: vCore vs. DTU and the Serverless Question
+
+For Azure SQL Database, the vCore model is the recommended choice for most migrations because it gives you flexibility and control over compute and storage separately . The DTU model bundles them, which is simpler but less transparent.
+
+**The resource limits matter.** A General Purpose serverless database with 2 max vCores has a maximum data IOPS of 640 and a log rate of 9 MiB/s . If your on-premises baseline shows 2,000 IOPS at peak, that database will be throttled. You need to match the Azure SQL Database tier to your baseline, not to the price you want to pay.
+
+**Serverless is not for every workload.** Serverless auto-scales and auto-pauses, which is excellent for intermittent workloads. But it has cold-start latency. If your application cannot tolerate the first query after a pause taking several seconds, serverless is the wrong choice. The cost savings are real, but so is the performance impact.
+
+---
+
+## 6.4 The Storage Deep Dive: Premium SSD, Premium SSD v2, and Ultra Disk
+
+This is the section that saves clients the most money and the most pain. Azure offers three high-performance disk types for SQL Server, and choosing the wrong one is either a performance disaster or a budget disaster.
+
+**Premium SSD** is the baseline. It offers predictable performance with fixed sizes. You choose a disk size (P1, P2, P3, etc.) and get the associated IOPS and throughput. The limitation is that you cannot independently adjust IOPS and throughput. If you need more IOPS, you buy a bigger disk, even if you do not need the capacity.
+
+**Premium SSD v2** is the newer option, and for most SQL Server workloads, it is the better choice. You can independently set capacity, IOPS, and throughput, and adjust them without downtime . This means you can provision a small disk with high IOPS—exactly what a transaction log needs. You can also start small and scale up as your workload grows, rather than over-provisioning on day one.
+
+The limitation: Premium SSD v2 does not support host caching . For SQL Server data files, caching was rarely beneficial anyway. For TempDB, you should be using local ephemeral storage, not Premium SSD v2.
+
+**Ultra Disk** is for the most demanding workloads. It offers the highest IOPS and throughput, with the ability to adjust performance at runtime . But it comes with significant limitations: no OS disk, no availability sets, no disk caching, and it is only available in specific configurations . Ultra Disk is the right choice for a 10TB data warehouse with extreme I/O demands. It is overkill for a 500GB OLTP database.
+
+**The trap I see most often:** A team migrates to Azure VMs and attaches multiple Premium SSDs in a storage pool to achieve the IOPS they need. Then they discover that the VM-level IOPS cap is lower than the sum of the disks. They have paid for storage performance they cannot use. Always check the VM-level limits before you design the storage layout.
+
+---
+
+## 6.5 The SQL Server 2025 Features That Change Capacity Planning
+
+I need to flag something that is not in the standard capacity planning guides because it is new. SQL Server 2025 introduces features that change resource consumption patterns in ways that affect your sizing.
+
+**Optimized Locking reduces lock memory.** This is good news for capacity planning—you may need less memory for the lock manager after migration. But the reduction is workload-dependent. A system with heavy lock contention will see more benefit than a system with light contention. Do not assume a fixed percentage reduction. Measure it.
+
+**Accelerated Database Recovery (ADR) moves the version store.** If you enable ADR for Optimized Locking, the Persistent Version Store (PVS) lives in the user database, not TempDB. This means your user database files will grow more than you might expect, and your TempDB sizing assumptions may be wrong. Plan for additional storage on the data files, and re-baseline TempDB usage after migration.
+
+**Query Store for readable secondaries is now enabled by default.** If you are migrating an Always On Availability Group to Managed Instance, readable secondaries will capture their own Query Store data. This adds overhead. Factor it into your capacity planning, especially if you have many readable secondaries.
+
+**The new permissions model does not affect capacity.** I mention it only to say that it does not. `VIEW SERVER PERFORMANCE STATE` is a security change, not a performance one. Do not let it distract from the capacity conversation.
+
+---
+
+## 6.6 Right-Sizing: The Trap of Over-Provisioning and the Risk of Under-Provisioning
+
+I have seen both failure modes. The over-provisioned migration that costs 40% more than it should. The under-provisioned migration that requires an emergency resize two weeks after cutover.
+
+**The over-provisioning trap** usually comes from fear. The team is nervous about performance, so they size everything at the maximum. They choose Business Critical when General Purpose would work. They choose 32 vCores when 16 would suffice. They provision 10TB of storage for a 2TB database. The migration is "successful," but the FinOps team is horrified by the bill.
+
+**The under-provisioning trap** usually comes from trusting the wrong numbers. Azure Migrate suggests a size based on average utilization. The team accepts it without validating against peak. The migration is "successful," but the first month-end close is a disaster.
+
+**The right-sizing methodology:**
+
+1. **Start with the source baseline.** 95th percentile CPU, peak memory usage, peak IOPS, and peak throughput.
+2. **Apply a comfort factor.** I use 20% headroom for production workloads. This is not padding. It is room for growth and for the variance that exists in any real workload.
+3. **Validate against the target platform limits.** Does the Azure VM size or SQL Database tier support the IOPS and throughput you need? Check the VM-level caps, not just the disk-level caps.
+4. **Pilot and measure.** Migrate one representative database and run a production-like workload against it. Measure the actual performance. Adjust the sizing if needed before you migrate the rest.
+5. **Plan for growth.** Your database will grow. Your workload will grow. Choose a tier that allows you to scale up without a migration. Premium SSD v2 and Azure SQL Database vCore tiers both allow this. Fixed-size Premium SSDs do not.
+
+---
+
+## 🧪 Lab 6A: Map Your On-Premises Instance to an Azure VM SKU
+
+**Objective:** Use performance baseline data to select the appropriate Azure VM size and storage configuration.
+
+**Prerequisites:**
+- Performance baseline data from your source instance (CPU, memory, IOPS, throughput).
+- Access to the Azure VM size documentation or the Azure portal.
+
+**Step 1: Document your baseline**
+
+Create a simple document with these values from your source instance:
+- Peak CPU utilization (95th percentile)
+- Peak memory usage (GB)
+- Peak data file IOPS
+- Peak log file IOPS
+- Peak throughput (MB/s) for data files
+- Peak throughput (MB/s) for log files
+- Current TempDB size and peak usage
+
+**Step 2: Determine the memory-to-vCore ratio**
+
+If your workload is OLTP, target 8:1. If it is data warehouse, target 16:1 or higher. Divide your peak memory usage by the target ratio to get the minimum vCore count.
+
+Example: 128 GB peak memory, OLTP workload, 8:1 ratio → 16 vCores minimum.
+
+**Step 3: Filter Azure VM sizes**
+
+Go to the Azure VM size documentation or the portal. Filter by:
+- vCore count: at least the number from Step 2
+- Memory: at least your peak memory usage plus 20% headroom
+- Premium storage support: Yes
+- VM-level IOPS and throughput: at least your peak values plus 20% headroom
+
+The Ebdsv5 series is a good starting point for most OLTP workloads . The Mdsv3 series is for high-memory workloads.
+
+**Step 4: Design the storage layout**
+
+For data files: Premium SSD v2 with IOPS and throughput set to your peak values plus 20%.
+For log files: Premium SSD v2 with high IOPS (logs are write-heavy).
+For TempDB: Local ephemeral storage if the VM series supports it (Lsv4, Ebdsv5, etc.).
+
+**Step 5: Document the mapping**
+
+Create a table showing: Source specification, Azure VM size, Data disk configuration, Log disk configuration, TempDB configuration, and the rationale for each choice.
+
+**Expected output:** A documented sizing decision that you can defend to your CIO and your FinOps team.
+
+> **⚠️ WARNING:** Do not finalize VM sizing without validating the VM-level IOPS and throughput caps. A VM with 16 vCores may not support the storage performance you need, even if you attach high-performance disks. Check the VM limits table for your chosen series.
+
+---
+
+## 🧪 Lab 6B: Calculate Required IOPS for Premium SSD v2 Configuration
+
+**Objective:** Translate your on-premises IOPS baseline into a Premium SSD v2 configuration.
+
+**Prerequisites:**
+- Peak IOPS values for data and log files from your baseline.
+- Access to Azure pricing calculator or documentation.
+
+**Step 1: Separate data and log IOPS**
+
+Data files and log files have different I/O patterns. Data files are read-heavy with random access. Log files are write-heavy with sequential access. You may need different configurations for each.
+
+**Step 2: Apply the comfort factor**
+
+Multiply your peak IOPS by 1.2 (20% headroom). This is your target IOPS.
+
+Example: 5,000 peak data IOPS × 1.2 = 6,000 target IOPS.
+
+**Step 3: Configure Premium SSD v2**
+
+Premium SSD v2 allows independent IOPS and throughput settings. Set:
+- IOPS: Your target IOPS from Step 2.
+- Throughput: Your peak throughput plus 20%.
+- Capacity: Your database size plus growth.
+
+You do not need to over-provision capacity to get IOPS with Premium SSD v2. This is the key advantage over Premium SSD .
+
+**Step 4: Validate VM-level support**
+
+Check that your chosen VM size supports the IOPS and throughput you have configured. If the VM caps at 12,800 IOPS and you have configured 15,000 IOPS across your disks, you will be throttled at the VM level.
+
+**Expected output:** A Premium SSD v2 configuration that matches your workload requirements without over-provisioning capacity.
+
+---
+
+## Chapter Summary
+
+Capacity planning is not about averages. It is about peaks, bursts, and the workloads that only appear during month-end close. The baseline you capture before migration is the reference point for everything that follows.
+
+SQL Server on Azure VMs gives you the most control but requires you to manage the VM-level IOPS caps. Managed Instance General Purpose is suitable for most workloads, but Business Critical is necessary for latency-sensitive systems. Azure SQL Database vCore tiers give you flexibility, but the resource limits are hard ceilings.
+
+Premium SSD v2 is the right storage choice for most SQL Server workloads because it lets you provision IOPS independently of capacity. Ultra Disk is for the most demanding workloads. Premium SSD is the baseline, but it locks you into a size-to-IOPS ratio that may not fit your workload.
+
+The SQL Server 2025 features—Optimized Locking, ADR, and Query Store for readable secondaries—change resource consumption patterns. Measure the impact after migration. Do not assume.
+
+**Next chapter:** We will tackle schema and application compatibility—the breaking changes, the compatibility level strategy, and the application connection patterns that fail when the server name changes. This is where the migration stops being an infrastructure project and becomes a software engineering project.
+
+---
+
+## References and Source Notes
+
+- Azure VM sizing for SQL Server, memory-to-vCore ratios, and recommended VM series: Microsoft Learn, VM size performance best practices .
+- Azure SQL Managed Instance General Purpose vs. Business Critical latency characteristics: Microsoft Learn migration FAQ .
+- Premium SSD v2 independent IOPS/throughput scaling and Ultra Disk limitations: Microsoft Learn, Azure managed disk types .
+- Azure SQL Database vCore vs. DTU purchasing models and Business Critical pricing multiple: Microsoft Learn, purchasing models .
+- Azure SQL Database serverless resource limits (IOPS, log rate): Microsoft Learn, vCore resource limits .
+- Performance baseline methodology for SQL Server to Managed Instance migration: Microsoft Learn, migration performance baseline .
+- Lsv4 series local NVMe storage for TempDB: Microsoft Learn, VM size best practices .
+
+**Verification Needed:** Azure VM size availability and IOPS/throughput caps vary by region and generation. Verify your selected VM size against current Azure documentation for your target region. Premium SSD v2 availability is region-dependent. Confirm availability before finalizing storage design.
+
+---
+
 
